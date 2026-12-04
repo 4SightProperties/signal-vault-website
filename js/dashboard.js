@@ -77,6 +77,12 @@
                                  // thing so ts/stale feed the freshness badge
   let flow0dteTimer     = null;
   let flow0dteSelTicker = null;  // ticker whose strike ladder is shown in Panel 2
+  // Signals tab (members) — see the "Signals tab" block below.
+  let signalsMode       = false;
+  let signalsTodayCache = null;  // last good /api/signals/today payload
+  let signalsTimer      = null;  // 60 s poll — runs only while the Signals view is visible
+  let signalsSelId      = null;  // row key of the fire shown in the detail drawer
+  const signalsExpanded = new Set();  // tickers whose older re-fires are expanded
   let univSortCol       = 'ticker';
   let univSortDir       = 1;
   let univFilters       = { cloud_10m: null, cloud_1h: null, cloud_1d: null, pm_break_state: null };
@@ -108,6 +114,10 @@
     AMEX.forEach(t   => { m[t] = 'AMEX'; });
     return m;
   })();
+  // 10-minute TradingView chart link — cockpit header button and Signals drawer.
+  function _tvChartUrl(ticker) {
+    return `https://www.tradingview.com/chart/?symbol=${encodeURIComponent(ticker)}&interval=10`;
+  }
   function _tvSymbol(ticker) {
     const t = ticker.toUpperCase();
     const ex = _TV_EXCHANGE[t];
@@ -457,6 +467,10 @@
     _injectFlow0dteToggle();
     loadFlow0dte();
     flow0dteTimer = setInterval(loadFlow0dte, 30_000);
+    // Signals tab — all authenticated members. No poll at init: _enterSignalsMode
+    // starts the 60 s poll and leaving the view stops it.
+    _injectSignalsView();
+    _injectSignalsToggle();
     if (isAdmin) {
       _injectJournalView();
       _injectJournalToggle();
@@ -1321,6 +1335,8 @@
       if (focusedTicker) { renderLevels(focusedTicker); _refreshFocusedPriceStrip(); }
       // Update Saty badges on signal cards using fresh live prices
       _updateSatyBadges();
+      // Signals tab forming strip reads watchlistDataCache — keep it on the 10 s cadence.
+      if (signalsMode) _renderSignalsForming();
 
     } catch (err) {
       meta.textContent = 'error';
@@ -2690,7 +2706,7 @@
       }
     }
 
-    if (tvBtn) tvBtn.href = `https://www.tradingview.com/chart/?symbol=${ticker}&interval=10`;
+    if (tvBtn) tvBtn.href = _tvChartUrl(ticker);
   }
 
   // Refresh the focused header price on the watchlist poll cadence (~10s).
@@ -8991,6 +9007,7 @@
   }
 
   function _enterUniverseMode() {
+    _leaveSignalsMode();
     universeMode = true;
     journalMode  = false;
     flow0dteMode = false;
@@ -9015,6 +9032,7 @@
   }
 
   function _enterCockpitMode() {
+    _leaveSignalsMode();
     universeMode = false;
     journalMode  = false;
     flow0dteMode = false;
@@ -9253,6 +9271,7 @@
   }
 
   function _enterFlow0dteMode() {
+    _leaveSignalsMode();
     flow0dteMode = true;
     universeMode = false;
     journalMode  = false;
@@ -9736,6 +9755,594 @@
     });
   }
 
+  // ── Signals tab (authenticated members) ──────────────────────────────────────
+  // Today's delivered, member-visible fires from /api/signals/today. Display only:
+  // "Since sig" / "Best" are measured from the ask at fire time (10-minute tracker
+  // snapshots), never from a member's fill, and nothing here scores or gates.
+  //
+  // Every server string goes through _sigvS/_esc before it touches innerHTML.
+  // Polls every 60 s only while this view is on screen (and the page is visible);
+  // _leaveSignalsMode() — called at the top of every other _enter*Mode — stops it.
+
+  const SIGV_POLL_MS    = 60_000;
+  const SIGV_LS_KEY     = 'sv.signals.filters.v1';
+  const SIGV_TIERS      = ['PRIME', 'HIGH', 'MODERATE', 'LOW'];  // LOW chip shows only when today has a LOW fire
+  const SIGV_FORMING_N  = 6;
+  const SIGV_STATUS_LBL = { LIVE: 'Live', TP1: 'TP1', TP2: 'TP2', CLOUD_BREAK: 'Cloud break', EXPIRED: 'Expired' };
+  let signalsInFlight   = false;
+  let signalsFetchErr   = false;   // last poll failed — keep last good data, flag freshness
+  let signalsFilters    = _loadSignalsFilters();
+
+  function _defaultSignalsFilters() {
+    return { status: 'all', dir: 'both', tiers: { PRIME: true, HIGH: true, MODERATE: true, LOW: true } };
+  }
+
+  function _loadSignalsFilters() {
+    const f = _defaultSignalsFilters();
+    try {
+      const raw = localStorage.getItem(SIGV_LS_KEY);
+      if (!raw) return f;
+      const saved = JSON.parse(raw);
+      if (['all', 'live', 'tp1', 'closed'].includes(saved.status)) f.status = saved.status;
+      if (['both', 'calls', 'puts'].includes(saved.dir))           f.dir    = saved.dir;
+      if (saved.tiers && typeof saved.tiers === 'object') {
+        SIGV_TIERS.forEach(t => { if (typeof saved.tiers[t] === 'boolean') f.tiers[t] = saved.tiers[t]; });
+      }
+    } catch (e) {
+      console.warn('[signals] could not read saved filters — using defaults', e);
+    }
+    return f;
+  }
+
+  function _saveSignalsFilters() {
+    try {
+      localStorage.setItem(SIGV_LS_KEY, JSON.stringify(signalsFilters));
+    } catch (e) {
+      console.warn('[signals] could not persist filters', e);
+    }
+  }
+
+  // ── small formatters ──
+  function _sigvS(v) { return v == null ? '' : _esc(v); }
+  function _sigvNum(v) {
+    if (v == null || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+  function _sigvPct(v) {
+    const n = _sigvNum(v);
+    if (n == null) return '—';
+    return (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n).toFixed(1) + '%';
+  }
+  function _sigvPctCls(v) {
+    const n = _sigvNum(v);
+    return n == null ? '' : n > 0 ? ' sigv-pos' : n < 0 ? ' sigv-neg' : '';
+  }
+  function _sigvIsPut(direction) {
+    const d = String(direction || '').toLowerCase();
+    return d.includes('bear') || d.startsWith('short') || d === 'put' || d === 'puts';
+  }
+  function _sigvTier(r) { return String(r.tier || '').toUpperCase(); }
+  function _sigvKey(r)  { return r.signal_id != null ? String(r.signal_id) : `${r.ticker}|${r.fire_time}`; }
+  function _sigvAgeMin(ts) {
+    const n = _sigvNum(ts);
+    if (n == null) return null;
+    return Math.max(0, Math.round((Date.now() / 1000 - n) / 60));
+  }
+  function _sigvContract(r) {
+    const strike = _sigvNum(r.recommended_strike);
+    const type   = _sigvIsPut(r.direction) ? 'P' : 'C';
+    const dte    = _sigvNum(r.dte);
+    const k      = strike == null ? '—' : '$' + (Math.round(strike * 100) / 100);
+    return `${_esc(k)} ${type}` + (dte != null ? ` <span class="sigv-dim">${dte}DTE</span>` : '');
+  }
+  function _sigvAsk(r) {
+    const a = _sigvNum(r.ref_ask);
+    return a == null ? '—' : '$' + a.toFixed(2);
+  }
+  // "Best" is peak_contract_pct (mfe_pct). That stored field is known to read 0 on
+  // a large share of tracker records, so never show a Best below the latest
+  // snapshot — the latest snapshot is itself a lower bound on the peak.
+  function _sigvBest(r) {
+    const m = _sigvNum(r.mfe_pct), l = _sigvNum(r.last_snapshot_pct);
+    if (m == null || (m === 0 && l == null)) return l;   // a bare 0 with no snapshot is unknown
+    if (l == null) return m;
+    return Math.max(m, l);
+  }
+  function _sigvStatusBadge(r) {
+    const st  = String(r.status || '');
+    const lbl = SIGV_STATUS_LBL[st] || st || '—';
+    const cls = st === 'LIVE' ? 'live' : st === 'TP1' ? 'tp1' : st === 'TP2' ? 'tp2' : 'closed';
+    return `<span class="sigv-status sigv-st-${cls}">${_esc(lbl)}</span>`;
+  }
+  function _sigvTierBadge(r) {
+    const t = _sigvTier(r);
+    // class is restricted to known tiers so a server value can never inject a class
+    const cls = ['PRIME', 'HIGH', 'MODERATE', 'LOW'].includes(t) ? t : '';
+    return `<span class="sig-tier ${cls}">${_esc(t || '—')}</span>`;
+  }
+
+  // Context glyphs — only from caches this page already loads; nothing fetched here.
+  function _sigvCloudGlyph(ticker, univMap) {
+    if (!univMap) return '';
+    const u = univMap[ticker];
+    if (!u) return '';
+    const v   = u.cloud_10m;
+    const cls = ({ bull: 'bull', bear: 'bear', inside: 'inside' })[v] || 'unknown';
+    const sym = v === 'inside' ? '◐' : (v === 'bull' || v === 'bear') ? '●' : '○';
+    return `<span class="univ-cloud univ-cloud-${cls} sigv-glyph" title="10m cloud: ${_esc(v || 'unknown')}">${sym}</span>`;
+  }
+  function _sigvFlowGlyph(ticker) {
+    // A null cache would render as "absent" (quiet) — an affirmative claim we can't
+    // make before the first poll lands, so show nothing instead.
+    if (!flow7dCache || !flow7dCache.rows) return '';
+    const g = _flow7dCell(ticker);
+    const f = flow7dCache.rows[ticker];
+    let title;
+    if (!f) title = '<7DTE flow: quiet (below vendor reporting floor)';
+    else if (f.intensity == null) title = '<7DTE flow: measured, OI base too thin to rank';
+    else title = `<7DTE flow: intensity ${Math.round(f.intensity)}`;
+    if (flow7dCache.stale) title += ' · stale';
+    return `<span class="sigv-glyph" title="${_esc(title)}">${g.html}</span>`;
+  }
+  function _sigvUniverseMap() {
+    if (!universeDataCache || !Array.isArray(universeDataCache.rows)) return null;
+    const m = {};
+    universeDataCache.rows.forEach(u => { if (u && u.ticker) m[u.ticker] = u; });
+    return m;
+  }
+
+  // ── inject ──
+  function _injectSignalsToggle() {
+    const toggle = document.querySelector('.univ-view-toggle');
+    if (!toggle || document.getElementById('signalsViewBtn')) return;
+    const btn = document.createElement('button');
+    btn.className   = 'univ-view-btn';
+    btn.id          = 'signalsViewBtn';
+    btn.textContent = 'Signals';
+    toggle.appendChild(btn);
+    btn.addEventListener('click', _enterSignalsMode);
+  }
+
+  function _injectSignalsView() {
+    if (document.getElementById('signalsWrap')) return;
+    const uWrap = document.getElementById('universeWrap');
+    const wrap  = document.createElement('div');
+    wrap.id        = 'signalsWrap';
+    wrap.className = 'sigv-wrap';
+    wrap.style.display = 'none';
+    const chip = (group, val, label, extra) =>
+      `<button type="button" class="univ-fchip sigv-chip" data-fgroup="${group}" data-val="${val}"${extra || ''}>${label}</button>`;
+    wrap.innerHTML =
+      '<div class="univ-toolbar sigv-toolbar">' +
+        '<div class="sigv-counts" id="sigvCounts">' +
+          '<span class="sigv-count"><b id="sigvCntAll">—</b> fired today</span>' +
+          '<span class="sigv-count"><b id="sigvCntLive">—</b> live</span>' +
+          '<span class="sigv-count"><b id="sigvCntTp1">—</b> TP1</span>' +
+          '<span class="sigv-count"><b id="sigvCntClosed">—</b> closed</span>' +
+        '</div>' +
+        '<div class="univ-filters sigv-filters">' +
+          '<div class="univ-fgroup" role="group" aria-label="Status filter">' +
+            '<span class="univ-flabel">Status</span>' +
+            chip('status', 'all', 'All') + chip('status', 'live', 'Live') +
+            chip('status', 'tp1', 'TP1') + chip('status', 'closed', 'Closed') +
+          '</div>' +
+          '<div class="univ-fgroup" role="group" aria-label="Tier filter">' +
+            '<span class="univ-flabel">Tier</span>' +
+            SIGV_TIERS.map(t =>
+              chip('tier', t, `${t} <span class="sigv-chip-n" data-tier-count="${t}">0</span>`,
+                   t === 'LOW' ? ' hidden' : '')
+            ).join('') +
+          '</div>' +
+          '<div class="univ-fgroup" role="group" aria-label="Direction filter">' +
+            '<span class="univ-flabel">Dir</span>' +
+            chip('dir', 'both', 'Both') + chip('dir', 'calls', 'Calls') + chip('dir', 'puts', 'Puts') +
+          '</div>' +
+        '</div>' +
+        '<span class="univ-freshness" id="sigvFreshness">—</span>' +
+      '</div>' +
+      '<div class="sigv-stale" id="sigvStale" hidden>' +
+        '⚠ Signal data may be stale — showing the last known state' +
+      '</div>' +
+      '<div class="sigv-forming" id="sigvForming"></div>' +
+      '<div class="sigv-body">' +
+        '<div class="sigv-table-wrap" id="sigvTableWrap">' +
+          '<div class="dash-placeholder">Loading today\'s signals…</div>' +
+        '</div>' +
+        '<aside class="sigv-drawer" id="sigvDrawer" aria-live="polite">' +
+          '<div class="dash-placeholder">Select a signal to see its details</div>' +
+        '</aside>' +
+      '</div>' +
+      '<div class="sigv-footer">Since sig and Best are measured from the ask at fire time ' +
+        '(10-minute snapshots), not from any member\'s fill. Informational — not trade advice.</div>';
+    if (uWrap && uWrap.parentNode) {
+      uWrap.parentNode.insertBefore(wrap, uWrap.nextSibling);
+    } else {
+      const main = document.querySelector('.cmd-main');
+      if (main && main.parentNode) main.parentNode.insertBefore(wrap, main.nextSibling);
+    }
+
+    // Filter chips — toolbar is static, wired once.
+    wrap.querySelectorAll('.sigv-chip').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const g = btn.dataset.fgroup, v = btn.dataset.val;
+        if (g === 'status') signalsFilters.status = v;
+        else if (g === 'dir') signalsFilters.dir = v;
+        else if (g === 'tier') signalsFilters.tiers[v] = !signalsFilters.tiers[v];
+        _saveSignalsFilters();
+        _syncSignalsChips();
+        if (signalsTodayCache) _renderSignalsTable(signalsTodayCache);
+      });
+    });
+    _syncSignalsChips();
+
+    // Delegated row clicks on the persistent container (survives table rebuilds).
+    document.getElementById('sigvTableWrap').addEventListener('click', e => {
+      const row = e.target.closest('button.sigv-row');
+      if (!row) return;
+      const key = row.dataset.key;
+      if (row.dataset.head === '1' && Number(row.dataset.n) > 1) {
+        const t = row.dataset.ticker;
+        if (signalsExpanded.has(t)) signalsExpanded.delete(t); else signalsExpanded.add(t);
+      }
+      signalsSelId = key;
+      if (signalsTodayCache) _renderSignalsTable(signalsTodayCache);
+      _renderSignalsDrawer();
+    });
+
+    // Forming cards and the drawer's "Open in Cockpit" share the watchlist-row action.
+    const toCockpit = t => { if (t) { _enterCockpitMode(); focusOn(t); } };
+    document.getElementById('sigvForming').addEventListener('click', e => {
+      const card = e.target.closest('.sigv-form-card');
+      if (card) toCockpit(card.dataset.ticker);
+    });
+    document.getElementById('sigvDrawer').addEventListener('click', e => {
+      const btn = e.target.closest('[data-act="cockpit"]');
+      if (btn) toCockpit(btn.dataset.ticker);
+    });
+
+    // Tab hidden → polls skip; refresh as soon as it is visible again.
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && signalsMode) loadSignalsToday();
+    });
+  }
+
+  function _syncSignalsChips() {
+    const wrap = document.getElementById('signalsWrap');
+    if (!wrap) return;
+    wrap.querySelectorAll('.sigv-chip').forEach(b => {
+      const g = b.dataset.fgroup, v = b.dataset.val;
+      const on = g === 'status' ? signalsFilters.status === v
+               : g === 'dir'    ? signalsFilters.dir === v
+               : !!signalsFilters.tiers[v];
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+
+  // ── mode enter / leave ──
+  function _enterSignalsMode() {
+    // Mirror the other views: hide every sibling view and clear their flags.
+    universeMode = false;
+    journalMode  = false;
+    flow0dteMode = false;
+    signalsMode  = true;
+    const main  = document.querySelector('.cmd-main');
+    const uWrap = document.getElementById('universeWrap');
+    const jWrap = document.getElementById('journalWrap');
+    const fWrap = document.getElementById('flow0dteWrap');
+    const sWrap = document.getElementById('signalsWrap');
+    if (main)  main.style.display  = 'none';
+    if (uWrap) uWrap.style.display = 'none';
+    if (jWrap) jWrap.style.display = 'none';
+    if (fWrap) fWrap.style.display = 'none';
+    if (sWrap) sWrap.style.display = 'flex';
+    document.getElementById('signalsViewBtn')?.classList.add('active');
+    document.getElementById('cockpitViewBtn')?.classList.remove('active');
+    document.getElementById('univViewBtn')?.classList.remove('active');
+    document.getElementById('journalViewBtn')?.classList.remove('active');
+    document.getElementById('flow0dteViewBtn')?.classList.remove('active');
+    if (signalsTodayCache) _renderSignals(signalsTodayCache);
+    else _renderSignalsForming();
+    loadSignalsToday();
+    if (signalsTimer) clearInterval(signalsTimer);
+    signalsTimer = setInterval(loadSignalsToday, SIGV_POLL_MS);
+  }
+
+  // Called at the top of every other _enter*Mode. Each caller then shows its own
+  // view and sets its own button active, exactly as before this tab existed.
+  function _leaveSignalsMode() {
+    signalsMode = false;
+    if (signalsTimer) { clearInterval(signalsTimer); signalsTimer = null; }
+    const sWrap = document.getElementById('signalsWrap');
+    if (sWrap) sWrap.style.display = 'none';
+    document.getElementById('signalsViewBtn')?.classList.remove('active');
+  }
+
+  async function loadSignalsToday() {
+    if (!authToken || !signalsMode || document.hidden || signalsInFlight) return;
+    signalsInFlight = true;
+    try {
+      const data = await apiFetch('/api/signals/today');
+      if (!data || !Array.isArray(data.signals)) {
+        console.warn('[signals] unexpected /api/signals/today payload', data);
+        signalsFetchErr = true;
+      } else {
+        signalsTodayCache = data;
+        signalsFetchErr   = false;
+      }
+    } catch (e) {
+      signalsFetchErr = true;
+      if (e.status !== 403) console.warn('[signals] /api/signals/today failed:', e.message || e);
+    } finally {
+      signalsInFlight = false;
+    }
+    if (!signalsMode) return;
+    if (signalsTodayCache) {
+      _renderSignals(signalsTodayCache);
+    } else {
+      const tw = document.getElementById('sigvTableWrap');
+      if (tw) tw.innerHTML = '<div class="dash-placeholder">Could not load today\'s signals</div>';
+      _renderSignalsFreshness(null);
+      _renderSignalsForming();
+    }
+  }
+
+  // ── render ──
+  function _renderSignals(env) {
+    _renderSignalsCounts(env);
+    _renderSignalsFreshness(env);
+    _renderSignalsForming();
+    _renderSignalsTable(env);
+    _renderSignalsDrawer();
+  }
+
+  function _renderSignalsCounts(env) {
+    const c = env.counts || {};
+    const set = (id, v) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = _sigvNum(v) == null ? '—' : String(_sigvNum(v));
+    };
+    set('sigvCntAll', c.all); set('sigvCntLive', c.live);
+    set('sigvCntTp1', c.tp1); set('sigvCntClosed', c.closed);
+    const byTier = {};
+    (env.signals || []).forEach(r => { const t = _sigvTier(r); byTier[t] = (byTier[t] || 0) + 1; });
+    document.querySelectorAll('#signalsWrap [data-tier-count]').forEach(el => {
+      el.textContent = String(byTier[el.dataset.tierCount] || 0);
+    });
+    const lowChip = document.querySelector('#signalsWrap .sigv-chip[data-fgroup="tier"][data-val="LOW"]');
+    if (lowChip) lowChip.hidden = !byTier.LOW;
+  }
+
+  function _renderSignalsFreshness(env) {
+    const el    = document.getElementById('sigvFreshness');
+    const stale = document.getElementById('sigvStale');
+    const isStale = !!(env && env.stale);
+    if (stale) stale.hidden = !isStale;
+    if (!el) return;
+    const gen = env ? _sigvNum(env.generated_at) : null;
+    let txt = gen != null ? `as of ${_fmtClockET(gen)} ET` : 'no data';
+    if (signalsFetchErr) txt += ' · update failed';
+    el.textContent = txt;
+    el.classList.toggle('stale', isStale || signalsFetchErr);
+  }
+
+  // Forming strip: today's watchlist names that have not fired yet, nearest to
+  // trigger first. Distance = |trigger − price| / daily ATR, directional, the same
+  // inputs the cockpit's reach pill uses. Watchlist rows carry no setup type.
+  function _renderSignalsForming() {
+    const el = document.getElementById('sigvForming');
+    if (!el) return;
+    const rows = Array.isArray(watchlistDataCache) ? watchlistDataCache : [];
+    if (!rows.length) {
+      el.innerHTML = '<div class="sigv-forming-empty">Forming: watchlist board posts at 9:50 ET</div>';
+      return;
+    }
+    const fired = new Set(((signalsTodayCache && signalsTodayCache.signals) || []).map(r => r.ticker));
+    const univMap = _sigvUniverseMap();
+    const cands = rows
+      .filter(r => r && r.ticker && !fired.has(r.ticker)
+                   && (r.arm_state === 'armed' || r.arm_state === 'at_risk'))
+      .map(r => {
+        const isShort = _isShortSetup(r.direction);
+        const trig = _sigvNum(r.trigger), px = _sigvNum(r.current_price), atr = _sigvNum(r.daily_atr);
+        let dist = null;
+        if (trig > 0 && px > 0 && atr > 0) dist = Math.max(0, (isShort ? px - trig : trig - px) / atr);
+        return { r, isShort, trig, dist };
+      })
+      .sort((a, b) => (a.dist == null) - (b.dist == null) || (a.dist || 0) - (b.dist || 0))
+      .slice(0, SIGV_FORMING_N);
+    if (!cands.length) {
+      el.innerHTML = '<div class="sigv-forming-empty">Forming: every armed watchlist name has fired or is no longer armed</div>';
+      return;
+    }
+    el.innerHTML = '<span class="sigv-forming-label">Forming</span>' + cands.map(c => {
+      const r = c.r;
+      const zone = r.arm_state === 'at_risk' ? 'at risk' : 'armed';
+      let prox = '<div class="sigv-prox-na">distance n/a</div>';
+      if (c.dist != null) {
+        // 0 ATR away = full bar; 1 ATR or more = empty.
+        const fill = Math.max(0, Math.min(100, (1 - c.dist) * 100));
+        prox =
+          `<div class="sigv-prox"><div class="sigv-prox-fill ${c.isShort ? 'bear' : 'bull'}" style="width:${fill.toFixed(0)}%"></div></div>` +
+          `<div class="sigv-prox-txt">${c.dist < 0.005 ? 'at trigger' : c.dist.toFixed(2) + ' ATR'} · trig ${_esc(fmtPrice(c.trig))}</div>`;
+      }
+      return `<button type="button" class="sigv-form-card" data-ticker="${_esc(r.ticker)}" title="Open ${_esc(r.ticker)} in Cockpit">` +
+        `<div class="sigv-form-top"><span class="sigv-form-tk">${_esc(r.ticker)}</span>` +
+        `<span class="sigv-dir ${c.isShort ? 'put' : 'call'}">${c.isShort ? '▼ P' : '▲ C'}</span>` +
+        `${_sigvCloudGlyph(r.ticker, univMap)}` +
+        `<span class="sigv-form-zone">${zone}</span></div>` +
+        prox + '</button>';
+    }).join('');
+  }
+
+  function _sigvFiltered(env) {
+    const f = signalsFilters;
+    return (env.signals || []).filter(r => {
+      if (f.status === 'live'   && r.status !== 'LIVE') return false;
+      if (f.status === 'tp1'    && r.status !== 'TP1')  return false;
+      if (f.status === 'closed' && !r.closed)           return false;
+      const isPut = _sigvIsPut(r.direction);
+      if (f.dir === 'calls' && isPut)  return false;
+      if (f.dir === 'puts'  && !isPut) return false;
+      const t = _sigvTier(r);
+      // Tiers with no chip (unknown/missing tier) have nothing to hide them, so they
+      // always show.
+      if (SIGV_TIERS.includes(t) && !f.tiers[t]) return false;
+      return true;
+    });
+  }
+
+  function _renderSignalsTable(env) {
+    const wrap = document.getElementById('sigvTableWrap');
+    if (!wrap) return;
+    const all = env.signals || [];
+    if (!all.length) {
+      wrap.innerHTML = '<div class="dash-placeholder">No signals have fired today</div>';
+      return;
+    }
+    // Fire number per ticker across the whole day (filters don't renumber).
+    const fireNo = {};
+    const byTickerAll = {};
+    all.forEach(r => { (byTickerAll[r.ticker] = byTickerAll[r.ticker] || []).push(r); });
+    Object.values(byTickerAll).forEach(list => {
+      list.slice().sort((a, b) => (a.fire_time || 0) - (b.fire_time || 0))
+          .forEach((r, i) => { fireNo[_sigvKey(r)] = i + 1; });
+    });
+
+    const rows = _sigvFiltered(env).slice().sort((a, b) => (b.fire_time || 0) - (a.fire_time || 0));
+    if (!rows.length) {
+      wrap.innerHTML = '<div class="dash-placeholder">No signals match these filters</div>';
+      return;
+    }
+    // Group by ticker; groups ordered by their newest fire.
+    const groups = [];
+    const gIdx = {};
+    rows.forEach(r => {
+      if (gIdx[r.ticker] == null) { gIdx[r.ticker] = groups.length; groups.push([]); }
+      groups[gIdx[r.ticker]].push(r);
+    });
+
+    const univMap = _sigvUniverseMap();
+    const rowHtml = (r, opts) => {
+      const key    = _sigvKey(r);
+      const isPut  = _sigvIsPut(r.direction);
+      const sel    = key === signalsSelId;
+      const snapAge = _sigvAgeMin(r.last_snapshot_ts);
+      const best   = _sigvBest(r);
+      const cls = 'sigv-row' + (r.closed ? ' sigv-closed' : '') + (sel ? ' sigv-sel' : '') +
+                  (opts.child ? ' sigv-child' : '');
+      const tickerCell = opts.child
+        ? `<span class="sigv-refire">↳ fire ${fireNo[key] || '?'}</span>`
+        : `<span class="sigv-dir ${isPut ? 'put' : 'call'}">${isPut ? '▼ P' : '▲ C'}</span>` +
+          `<span class="sigv-tk">${_esc(r.ticker || '?')}</span>` +
+          (r.prime_star ? '<span class="sig-star" title="PRIME star">★</span>' : '') +
+          _sigvCloudGlyph(r.ticker, univMap) + _sigvFlowGlyph(r.ticker) +
+          (opts.n > 1 ? `<span class="sigv-multi">×${opts.n} ${opts.open ? '▾' : '▸'}</span>` : '');
+      const expandAttr = opts.n > 1 ? ` aria-expanded="${opts.open ? 'true' : 'false'}"` : '';
+      return `<button type="button" class="${cls}" data-key="${_esc(key)}" data-ticker="${_esc(r.ticker || '')}"` +
+             ` data-head="${opts.child ? 0 : 1}" data-n="${opts.n || 1}" aria-pressed="${sel ? 'true' : 'false'}"${expandAttr}>` +
+        `<span class="sigv-c sigv-c-time">${r.fire_time ? _esc(_fmtClockET(r.fire_time)) : '—'}</span>` +
+        `<span class="sigv-c sigv-c-tk">${tickerCell}</span>` +
+        `<span class="sigv-c sigv-c-setup">${_sigvS(r.setup_type) || '—'}</span>` +
+        `<span class="sigv-c">${_sigvTierBadge(r)}</span>` +
+        `<span class="sigv-c">${_sigvContract(r)}</span>` +
+        `<span class="sigv-c sigv-r">${_sigvAsk(r)}</span>` +
+        `<span class="sigv-c sigv-r"><span class="${_sigvPctCls(r.last_snapshot_pct).trim()}">${_sigvPct(r.last_snapshot_pct)}</span>` +
+          (snapAge != null ? ` <span class="sigv-age" title="last 10-minute snapshot">${snapAge}m</span>` : '') + '</span>' +
+        `<span class="sigv-c sigv-r"><span class="${_sigvPctCls(best).trim()}">${_sigvPct(best)}</span></span>` +
+        `<span class="sigv-c">${_sigvStatusBadge(r)}</span>` +
+      '</button>';
+    };
+
+    const head =
+      '<div class="sigv-row sigv-head" aria-hidden="true">' +
+        ['Fired', 'Ticker', 'Setup', 'Tier', 'Contract', 'Ref ask', 'Since sig', 'Best', 'Status']
+          .map((h, i) => `<span class="sigv-c${i >= 5 && i <= 7 ? ' sigv-r' : ''}">${h}</span>`).join('') +
+      '</div>';
+    const body = groups.map(g => {
+      const open = signalsExpanded.has(g[0].ticker);
+      let h = rowHtml(g[0], { n: g.length, open });
+      if (open) g.slice(1).forEach(r => { h += rowHtml(r, { child: true }); });
+      return h;
+    }).join('');
+
+    // Full rebuild — keep scroll position and keyboard focus across the 60 s poll.
+    const st = wrap.scrollTop, sl = wrap.scrollLeft;
+    const focusKey = document.activeElement && wrap.contains(document.activeElement)
+      ? document.activeElement.dataset.key : null;
+    wrap.innerHTML = '<div class="sigv-table">' + head + body + '</div>';
+    wrap.scrollTop = st; wrap.scrollLeft = sl;
+    if (focusKey) {
+      const el = Array.from(wrap.querySelectorAll('.sigv-row[data-key]')).find(b => b.dataset.key === focusKey);
+      if (el) el.focus({ preventScroll: true });
+    }
+  }
+
+  function _renderSignalsDrawer() {
+    const el = document.getElementById('sigvDrawer');
+    if (!el) return;
+    const r = signalsSelId && signalsTodayCache
+      ? (signalsTodayCache.signals || []).find(x => _sigvKey(x) === signalsSelId) : null;
+    if (!r) {
+      el.innerHTML = '<div class="dash-placeholder">Select a signal to see its details</div>';
+      return;
+    }
+    const isPut  = _sigvIsPut(r.direction);
+    const snapAge = _sigvAgeMin(r.last_snapshot_ts);
+    const best   = _sigvBest(r);
+    const lines  = Array.isArray(r.setup_lines) ? r.setup_lines.filter(x => x != null && x !== '') : [];
+
+    const chips = [];
+    const wp = _sigvNum(r.win_probability);
+    if (wp != null && wp > 0) chips.push(`Win prob ${Math.round(wp <= 1 ? wp * 100 : wp)}%`);
+    if (r.atr_label) chips.push(`ATR ${_esc(r.atr_label)}`);
+    let chipsHtml = chips.map(c => `<span class="sigv-chipx">${c}</span>`).join('');
+    if (r.earnings_label) {
+      const band = r.earnings_band === 'hard' ? 'hard' : 'soft';
+      chipsHtml += `<span class="sigv-chipx earn-${band}">${_esc(r.earnings_label)}</span>`;
+    }
+
+    const life = [];
+    if (r.fire_time) life.push(`Fired ${_esc(_fmtClockET(r.fire_time))} ET`);
+    const tp1Ts = _sigvNum(r.tp1_hit_ts);
+    if (tp1Ts) life.push(`TP1 hit ${_esc(_fmtClockET(tp1Ts))} ET`);
+    else if (r.status === 'TP1' || r.status === 'TP2') life.push('TP1 hit');
+    if (r.closed) {
+      const lbl = SIGV_STATUS_LBL[r.status] || r.status || 'closed';
+      const why = r.exit_reason && r.exit_reason !== r.status ? ` · ${_esc(r.exit_reason)}` : '';
+      life.push(`Closed — ${_esc(lbl)}${why}`);
+    }
+
+    const expiry = r.expiry ? ` · exp ${_esc(r.expiry)}` : '';
+    el.innerHTML =
+      '<div class="sigv-d-head">' +
+        `<span class="sigv-dir ${isPut ? 'put' : 'call'}">${isPut ? '▼ P' : '▲ C'}</span>` +
+        `<span class="sigv-d-tk">${_esc(r.ticker || '?')}</span>` +
+        (r.prime_star ? '<span class="sig-star" title="PRIME star">★</span>' : '') +
+        _sigvTierBadge(r) + _sigvStatusBadge(r) +
+      '</div>' +
+      `<div class="sigv-d-sub">${_sigvContract(r)}${expiry} · ${_sigvS(r.setup_type) || '—'}` +
+        (r.fire_time ? ` · fired ${_esc(_fmtClockET(r.fire_time))} ET` : '') + '</div>' +
+      '<div class="sigv-d-stats">' +
+        `<div><span class="sigv-d-lbl">Ref ask</span><span class="sigv-d-val">${_sigvAsk(r)}</span></div>` +
+        `<div><span class="sigv-d-lbl">Since sig</span><span class="sigv-d-val${_sigvPctCls(r.last_snapshot_pct)}">${_sigvPct(r.last_snapshot_pct)}</span>` +
+          (snapAge != null ? `<span class="sigv-age">${snapAge}m ago</span>` : '') + '</div>' +
+        `<div><span class="sigv-d-lbl">Best</span><span class="sigv-d-val${_sigvPctCls(best)}">${_sigvPct(best)}</span></div>` +
+      '</div>' +
+      '<div class="sigv-d-sec">Why it fired</div>' +
+      (lines.length
+        ? '<ul class="sigv-d-lines">' + lines.map(l => `<li>${_esc(l)}</li>`).join('') + '</ul>'
+        : '<div class="sigv-d-none">No setup checklist recorded for this fire</div>') +
+      (chipsHtml ? '<div class="sigv-d-sec">Context</div><div class="sigv-d-chips">' + chipsHtml + '</div>' : '') +
+      '<div class="sigv-d-sec">Lifecycle</div>' +
+      '<ol class="sigv-d-life">' + life.map(l => `<li>${l}</li>`).join('') + '</ol>' +
+      '<div class="sigv-d-actions">' +
+        `<a class="sigv-btn" href="${_esc(_tvChartUrl(r.ticker || ''))}" target="_blank" rel="noopener noreferrer">10m chart ↗</a>` +
+        `<button type="button" class="sigv-btn sigv-btn-primary" data-act="cockpit" data-ticker="${_esc(r.ticker || '')}">Open in Cockpit</button>` +
+      '</div>';
+  }
+
   // ── Journal tab ───────────────────────────────────────────────────────────
 
   function _jEsc(s) {
@@ -9852,6 +10459,7 @@
   }
 
   function _enterJournalMode() {
+    _leaveSignalsMode();
     journalMode  = true;
     universeMode = false;
     flow0dteMode = false;
