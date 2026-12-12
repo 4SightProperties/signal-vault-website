@@ -9999,6 +9999,11 @@
     document.getElementById('sigvDrawer').addEventListener('click', e => {
       const btn = e.target.closest('[data-act="cockpit"]');
       if (btn) toCockpit(btn.dataset.ticker);
+      const lvf = e.target.closest('[data-lvf]');
+      if (lvf && Object.prototype.hasOwnProperty.call(SIGV_LEVELS_FILTERS, lvf.dataset.lvf)) {
+        sigvLevelsFilter = lvf.dataset.lvf;
+        _sigvLevelsRender();
+      }
     });
 
     // Tab hidden → polls skip; refresh as soon as it is visible again.
@@ -10054,6 +10059,7 @@
   function _leaveSignalsMode() {
     signalsMode = false;
     if (signalsTimer) { clearInterval(signalsTimer); signalsTimer = null; }
+    _sigvLevelsStopTimer();
     const sWrap = document.getElementById('signalsWrap');
     if (sWrap) sWrap.style.display = 'none';
     document.getElementById('signalsViewBtn')?.classList.remove('active');
@@ -10286,6 +10292,7 @@
       ? (signalsTodayCache.signals || []).find(x => _sigvKey(x) === signalsSelId) : null;
     if (!r) {
       el.innerHTML = '<div class="dash-placeholder">Select a signal to see its details</div>';
+      _sigvLevelsMount(null);
       return;
     }
     const isPut  = _sigvIsPut(r.direction);
@@ -10335,12 +10342,269 @@
         ? '<ul class="sigv-d-lines">' + lines.map(l => `<li>${_esc(l)}</li>`).join('') + '</ul>'
         : '<div class="sigv-d-none">No setup checklist recorded for this fire</div>') +
       (chipsHtml ? '<div class="sigv-d-sec">Context</div><div class="sigv-d-chips">' + chipsHtml + '</div>' : '') +
+      '<div class="sigv-d-sec">Key levels</div>' +
+      `<div class="lv-wrap" id="sigvLevels" data-ticker="${_esc(r.ticker || '')}"></div>` +
       '<div class="sigv-d-sec">Lifecycle</div>' +
       '<ol class="sigv-d-life">' + life.map(l => `<li>${l}</li>`).join('') + '</ol>' +
       '<div class="sigv-d-actions">' +
         `<a class="sigv-btn" href="${_esc(_tvChartUrl(r.ticker || ''))}" target="_blank" rel="noopener noreferrer">10m chart ↗</a>` +
         `<button type="button" class="sigv-btn sigv-btn-primary" data-act="cockpit" data-ticker="${_esc(r.ticker || '')}">Open in Cockpit</button>` +
       '</div>';
+    _sigvLevelsMount(r.ticker || null);
+  }
+
+  // ── Key levels (drawer) ────────────────────────────────────────────────────
+  // GET /api/levels?ticker= (engine/levels/api.py). Display only. Payload semantics:
+  // `state` is PRICE relative to the level ("below" = price is below it);
+  // dist_pct / dist_atr are signed, + = level above price.
+  //
+  // Client cache 60 s per ticker. Fetched when the drawer shows a ticker; re-polled
+  // every 60 s only while the drawer shows a ticker, the Signals view is active and
+  // the page is visible. The drawer is rebuilt on every signals poll, so this section
+  // always re-renders from the cache, and any failure renders "levels unavailable"
+  // instead of throwing into the drawer.
+
+  const SIGV_LEVELS_TTL_MS   = 60_000;
+  const SIGV_LEVELS_RAIL_ATR = 3;      // rail spans at most price ± 3 ATR; beyond → edge marker
+  const SIGV_LEVELS_FILTERS  = { all: null, clouds: ['cloud'], gex: ['gex'],
+                                 price: ['saty', 'pd', 'pm', 'vwap', 'sr_zone'] };
+  const SIGV_LEVEL_KINDS     = ['cloud', 'saty', 'pd', 'pm', 'vwap', 'gex', 'sr_zone'];
+  const SIGV_PRICE_SRC_LBL   = { stream: 'live stream', last_closed_10m: 'last closed 10m' };
+  const sigvLevelsCache      = {};      // ticker -> { ts, data, err }
+  const sigvLevelsInFlight   = new Set();
+  let sigvLevelsTicker       = null;
+  let sigvLevelsTimer        = null;
+  let sigvLevelsFilter       = 'all';
+
+  function _lvF2(v) { const n = _sigvNum(v); return n == null ? '—' : n.toFixed(2); }
+  function _lvSigned(n, suffix) {
+    if (n == null || !Number.isFinite(n)) return '—';
+    const s = n > 0.0049 ? '+' : n < -0.0049 ? '−' : '';
+    return s + Math.abs(n).toFixed(2) + suffix;
+  }
+  function _lvIsBand(l) { return _sigvNum(l.low) != null && _sigvNum(l.high) != null; }
+  function _lvKey(l) {
+    return _lvIsBand(l) ? (_sigvNum(l.low) + _sigvNum(l.high)) / 2 : _sigvNum(l.price);
+  }
+  // Class names come from fixed lists only — a server value never becomes a class.
+  function _lvKindCls(l) {
+    const k = SIGV_LEVEL_KINDS.includes(l.kind) ? l.kind : 'other';
+    if (k === 'cloud') return ['10m', '1h', '1d'].includes(l.tf) ? `lv-k-cloud-${l.tf}` : 'lv-k-cloud';
+    return `lv-k-${k.replace('_', '-')}`;
+  }
+
+  function _sigvLevelsStopTimer() {
+    if (sigvLevelsTimer) { clearInterval(sigvLevelsTimer); sigvLevelsTimer = null; }
+  }
+
+  function _sigvLevelsTick() {
+    if (!signalsMode) { _sigvLevelsStopTimer(); return; }
+    if (document.hidden || !sigvLevelsTicker) return;
+    _sigvLevelsLoad(sigvLevelsTicker, 2000);   // timer jitter: refetch if within 2 s of TTL
+  }
+
+  // Called at the end of every _renderSignalsDrawer (ticker = null when nothing selected).
+  function _sigvLevelsMount(ticker) {
+    sigvLevelsTicker = ticker || null;
+    if (!sigvLevelsTicker) { _sigvLevelsStopTimer(); return; }
+    _sigvLevelsRender();
+    _sigvLevelsLoad(sigvLevelsTicker, 0);
+    if (!sigvLevelsTimer) sigvLevelsTimer = setInterval(_sigvLevelsTick, SIGV_LEVELS_TTL_MS);
+  }
+
+  async function _sigvLevelsLoad(ticker, slackMs) {
+    if (!authToken || !signalsMode || document.hidden || sigvLevelsInFlight.has(ticker)) return;
+    const c = sigvLevelsCache[ticker];
+    if (c && !c.err && Date.now() - c.ts < SIGV_LEVELS_TTL_MS - (slackMs || 0)) return;
+    sigvLevelsInFlight.add(ticker);
+    try {
+      const data = await apiFetch('/api/levels?ticker=' + encodeURIComponent(ticker));
+      if (!data || !Array.isArray(data.levels)) {
+        console.warn('[levels] unexpected /api/levels payload for', ticker, data);
+        sigvLevelsCache[ticker] = { ts: Date.now(), data: c ? c.data : null, err: true };
+      } else {
+        sigvLevelsCache[ticker] = { ts: Date.now(), data, err: false };
+      }
+    } catch (e) {
+      console.warn('[levels] /api/levels failed for', ticker, e.message || e);
+      sigvLevelsCache[ticker] = { ts: Date.now(), data: c ? c.data : null, err: true };
+    } finally {
+      sigvLevelsInFlight.delete(ticker);
+    }
+    if (signalsMode && sigvLevelsTicker === ticker) _sigvLevelsRender();
+  }
+
+  function _sigvLevelsRender() {
+    const el = document.getElementById('sigvLevels');
+    if (!el || el.dataset.ticker !== sigvLevelsTicker) return;
+    try {
+      el.innerHTML = _sigvLevelsHtml(sigvLevelsCache[sigvLevelsTicker]);
+    } catch (e) {
+      console.warn('[levels] render failed for', sigvLevelsTicker, e);
+      el.innerHTML = '<div class="sigv-d-none">levels unavailable</div>';
+    }
+  }
+
+  function _sigvLevelsHtml(entry) {
+    if (!entry) return '<div class="sigv-d-none">Loading key levels…</div>';
+    const d = entry.data;
+    if (!d) return '<div class="sigv-d-none">levels unavailable</div>';
+    const px  = _sigvNum(d.price);
+    const atr = _sigvNum(d.atr);
+    const levels = d.levels.filter(l => l && (_lvIsBand(l) || _sigvNum(l.price) != null));
+
+    const asOf = Date.parse(d.as_of);
+    let fresh = Number.isFinite(asOf) ? `as of ${_esc(_fmtClockET(asOf / 1000))} ET` : '';
+    if (entry.err) fresh += (fresh ? ' · ' : '') + 'update failed';
+    const freshHtml = fresh ? `<div class="lv-fresh${entry.err ? ' stale' : ''}">${fresh}</div>` : '';
+
+    return freshHtml + _lvSummaryHtml(levels, px, atr) + _lvChipsHtml(levels) +
+      _lvFilterHtml() + '<div class="lv-body">' + _lvLadderHtml(levels, d, px, atr) +
+      _lvRailHtml(levels, px, atr) + '</div>';
+  }
+
+  // Next resistance / support: nearest level or band edge strictly above / below price.
+  function _lvSummaryHtml(levels, px, atr) {
+    if (px == null) return '<div class="sigv-d-none">No current price — distances unavailable</div>';
+    let up = null, dn = null;
+    levels.forEach(l => {
+      const edges = _lvIsBand(l) ? [_sigvNum(l.low), _sigvNum(l.high)] : [_sigvNum(l.price)];
+      edges.forEach(e => {
+        if (e > px && (!up || e < up.e)) up = { e, l };
+        if (e < px && (!dn || e > dn.e)) dn = { e, l };
+      });
+    });
+    const cell = (lbl, x, cls) => {
+      if (!x) return `<div class="lv-sum-cell"><span class="sigv-d-lbl">${lbl}</span><span class="sigv-d-val">—</span></div>`;
+      const pct = (x.e - px) / px * 100;
+      const a   = atr ? (x.e - px) / atr : null;
+      return `<div class="lv-sum-cell"><span class="sigv-d-lbl">${lbl}</span>` +
+        `<span class="sigv-d-val ${cls}">${_lvF2(x.e)}</span>` +
+        `<span class="lv-sum-dist">${_lvSigned(pct, '%')} · ${_lvSigned(a, ' ATR')}</span>` +
+        `<span class="lv-sum-src">${_sigvS(x.l.label)}${x.l.stale ? ' · stale' : ''}</span></div>`;
+    };
+    return '<div class="lv-sum">' + cell('Next resistance', up, 'sigv-neg') + cell('Next support', dn, 'sigv-pos') + '</div>';
+  }
+
+  // Cloud stack: price vs 10m 5/12 (fast), 10m 34/50 (slow), 1h 34/50, 1d 34/50.
+  function _lvChipsHtml(levels) {
+    const byId = {};
+    levels.forEach(l => { byId[l.id] = l; });
+    const STATE = { above: 'price above', below: 'price below', inside: 'inside' };
+    const chip = (id, lbl) => {
+      const l = byId[id];
+      const st = l && STATE[l.state] ? l.state : null;
+      const txt = st ? STATE[st] : 'n/a';
+      return `<span class="lv-chip lv-st-${st || 'na'}${l && l.stale ? ' lv-stale' : ''}"` +
+        ` title="${_esc(lbl)} cloud: ${_esc(txt)}${l && l.stale ? ' (stale)' : ''}">${_esc(lbl)} · ${_esc(txt)}</span>`;
+    };
+    let h = chip('cloud_10m_5_12', '10m fast') + chip('cloud_10m_34_50', '10m slow') +
+            chip('cloud_1h_34_50', '1h') + chip('cloud_1d_34_50', '1d');
+    const flip = byId.gex_gamma_flip;
+    if (flip && (flip.state === 'above' || flip.state === 'below')) {
+      h += `<span class="lv-chip lv-chip-gex${flip.stale ? ' lv-stale' : ''}"` +
+        ` title="Gamma flip ${_esc(_lvF2(flip.price))} — dealer positioning, not a signal">` +
+        `${flip.state} flip · positioning</span>`;
+    }
+    return '<div class="lv-chips">' + h + '</div>';
+  }
+
+  function _lvFilterHtml() {
+    const b = (v, lbl) =>
+      `<button type="button" class="univ-fchip lv-fchip${sigvLevelsFilter === v ? ' active' : ''}"` +
+      ` data-lvf="${v}" aria-pressed="${sigvLevelsFilter === v}">${lbl}</button>`;
+    return '<div class="lv-filters" role="group" aria-label="Level filter">' +
+      b('all', 'All') + b('clouds', 'Clouds') + b('gex', 'GEX') + b('price', 'Price') + '</div>';
+  }
+
+  function _lvVisible(levels) {
+    const kinds = SIGV_LEVELS_FILTERS[sigvLevelsFilter];
+    const vis = kinds ? levels.filter(l => kinds.includes(l.kind)) : levels.slice();
+    return vis.sort((a, b) => _lvKey(b) - _lvKey(a));
+  }
+
+  function _lvLadderHtml(levels, d, px, atr) {
+    const vis = _lvVisible(levels);
+    const BAND = { above: 'price above band', below: 'price below band', inside: 'price inside band' };
+    const row = l => {
+      const band = _lvIsBand(l);
+      const val  = band ? `${_lvF2(l.low)}–${_lvF2(l.high)}` : _lvF2(l.price);
+      const pct  = _sigvNum(l.dist_pct), a = _sigvNum(l.dist_atr);
+      const tags = (l.stale ? '<span class="lv-tag">stale</span>' : '') +
+                   (l.kind === 'gex' || l.positioning ? '<span class="lv-tag lv-tag-pos">positioning</span>' : '');
+      let title = `${l.label || ''} · ${l.source || ''}${l.as_of ? ' · as of ' + l.as_of : ''}`;
+      if (l.provisional && _sigvNum(l.provisional.low) != null) {
+        title += ` · provisional (incl. forming bar) ${_lvF2(l.provisional.low)}–${_lvF2(l.provisional.high)}`;
+      }
+      return `<div class="lv-row ${_lvKindCls(l)}${l.stale ? ' lv-stale' : ''}" title="${_esc(title)}">` +
+        '<span class="lv-sw"></span>' +
+        `<span class="lv-lbl">${_sigvS(l.label)}${tags}` +
+          (band && BAND[l.state] ? `<span class="lv-bstate">${BAND[l.state]}</span>` : '') + '</span>' +
+        `<span class="lv-px">${val}</span>` +
+        `<span class="lv-dist${pct > 0 ? ' up' : pct < 0 ? ' dn' : ''}">${_lvSigned(pct, '%')}<br>${_lvSigned(a, ' ATR')}</span>` +
+      '</div>';
+    };
+    const src = SIGV_PRICE_SRC_LBL[d.price_source] || d.price_source || '';
+    const nowRow = px == null ? '' :
+      '<div class="lv-row lv-now"><span class="lv-sw"></span>' +
+      `<span class="lv-lbl">NOW <span class="lv-bstate">${_sigvS(src)}</span></span>` +
+      `<span class="lv-px">${_lvF2(px)}</span><span class="lv-dist"></span></div>`;
+    if (!vis.length) return '<div class="lv-ladder"><div class="sigv-d-none">No levels for this filter</div>' + nowRow + '</div>';
+    let placed = px == null, h = '';
+    vis.forEach(l => {
+      if (!placed && _lvKey(l) < px) { h += nowRow; placed = true; }
+      h += row(l);
+    });
+    if (!placed) h += nowRow;
+    return '<div class="lv-ladder">' + h + '</div>';
+  }
+
+  // To-scale rail: range = visible levels + price, ± pad, capped at price ± RAIL_ATR·ATR.
+  // Levels beyond the cap are clipped to the edge and counted in an edge marker.
+  function _lvRailHtml(levels, px, atr) {
+    const vis = _lvVisible(levels);
+    const pts = [];
+    vis.forEach(l => { if (_lvIsBand(l)) pts.push(_sigvNum(l.low), _sigvNum(l.high)); else pts.push(_sigvNum(l.price)); });
+    if (px != null) pts.push(px);
+    if (pts.length < 2) return '';
+    let lo = Math.min(...pts), hi = Math.max(...pts);
+    if (px != null && atr) {
+      lo = Math.max(lo, px - SIGV_LEVELS_RAIL_ATR * atr);
+      hi = Math.min(hi, px + SIGV_LEVELS_RAIL_ATR * atr);
+    }
+    const pad = Math.max((hi - lo) * 0.04, (px || hi) * 0.001);
+    lo -= pad; hi += pad;
+    const H = 300, W = 46, T = 10, B = 10;
+    const y = p => T + (hi - p) / (hi - lo) * (H - T - B);
+    const cl = p => Math.min(hi, Math.max(lo, p));
+    let above = 0, below = 0, body = '';
+    vis.forEach(l => {
+      const cls = _lvKindCls(l) + (l.stale ? ' lv-stale' : '');
+      const tip = `<title>${_esc(l.label || '')}</title>`;
+      if (_lvIsBand(l)) {
+        const a = _sigvNum(l.high), b = _sigvNum(l.low);
+        if (b > hi) { above++; return; }
+        if (a < lo) { below++; return; }
+        if (a > hi) above++;
+        if (b < lo) below++;
+        const y1 = y(cl(a)), y2 = y(cl(b));
+        body += `<rect class="lv-r-band ${cls}" x="8" y="${y1.toFixed(1)}" width="30" height="${Math.max(1.5, y2 - y1).toFixed(1)}">${tip}</rect>`;
+      } else {
+        const p = _sigvNum(l.price);
+        if (p > hi) { above++; return; }
+        if (p < lo) { below++; return; }
+        body += `<line class="lv-r-tick ${cls}" x1="4" x2="42" y1="${y(p).toFixed(1)}" y2="${y(p).toFixed(1)}">${tip}</line>`;
+      }
+    });
+    if (px != null) {
+      body += `<line class="lv-r-now" x1="0" x2="${W}" y1="${y(px).toFixed(1)}" y2="${y(px).toFixed(1)}"><title>NOW ${_lvF2(px)}</title></line>`;
+    }
+    if (above) body += `<path class="lv-r-edge" d="M17 7 L23 1 L29 7 Z"><title>${above} level(s) above the rail range</title></path>`;
+    if (below) body += `<path class="lv-r-edge" d="M17 ${H - 7} L23 ${H - 1} L29 ${H - 7} Z"><title>${below} level(s) below the rail range</title></path>`;
+    return `<svg class="lv-rail" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Levels to scale">` +
+      `<line class="lv-r-axis" x1="23" x2="23" y1="${T}" y2="${H - B}"></line>` + body +
+      `<text class="lv-r-lbl" x="${W / 2}" y="${T - 2}" text-anchor="middle">${_lvF2(hi)}</text>` +
+      `<text class="lv-r-lbl" x="${W / 2}" y="${H}" text-anchor="middle">${_lvF2(lo)}</text></svg>`;
   }
 
   // ── Journal tab ───────────────────────────────────────────────────────────

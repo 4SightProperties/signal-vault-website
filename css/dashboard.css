@@ -5795,3 +5795,79 @@ button.sigv-row:hover { background: var(--bg-elevated); }
   .sigv-table-wrap { border-right: 0; max-height: 60vh; }
   .sigv-drawer { flex: 0 0 auto; border-top: 1px solid var(--border); }
 }
+
+/* ── Signals drawer: key levels (/api/levels) ─────────────────────────────── */
+.lv-wrap {
+  --lv-c10m:  #60a5fa;               /* cloud 10m */
+  --lv-c1h:   #22d3ee;               /* cloud 1h */
+  --lv-c1d:   #34d399;               /* cloud 1d */
+  --lv-saty:  var(--warning);        /* amber */
+  --lv-pdpm:  var(--text-secondary); /* gray */
+  --lv-vwap:  #e879f9;               /* magenta */
+  --lv-gex:   #a78bfa;               /* purple */
+  --lv-sr:    rgba(239, 68, 68, 0.55); /* muted red */
+  --lv-c:     var(--text-muted);
+}
+.lv-k-cloud-10m { --lv-c: var(--lv-c10m); }
+.lv-k-cloud-1h  { --lv-c: var(--lv-c1h); }
+.lv-k-cloud-1d, .lv-k-cloud { --lv-c: var(--lv-c1d); }
+.lv-k-saty      { --lv-c: var(--lv-saty); }
+.lv-k-pd, .lv-k-pm { --lv-c: var(--lv-pdpm); }
+.lv-k-vwap      { --lv-c: var(--lv-vwap); }
+.lv-k-gex       { --lv-c: var(--lv-gex); }
+.lv-k-sr-zone   { --lv-c: var(--lv-sr); }
+
+.lv-fresh { font-size: 0.58rem; color: var(--text-muted); margin-bottom: 0.3rem; }
+.lv-fresh.stale { color: var(--warning); }
+
+.lv-sum { display: grid; grid-template-columns: 1fr 1fr; gap: 0.4rem; margin-bottom: 0.45rem; }
+.lv-sum-cell { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0.35rem 0.45rem; min-width: 0; }
+.lv-sum-dist { display: block; font-size: 0.62rem; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.lv-sum-src { display: block; font-size: 0.56rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.lv-chips { display: flex; flex-wrap: wrap; gap: 0.25rem; margin-bottom: 0.45rem; }
+.lv-chip { font-size: 0.6rem; padding: 0.1rem 0.4rem; border-radius: 3px; border: 1px solid var(--border); background: var(--bg-elevated); color: var(--text-secondary); white-space: nowrap; }
+.lv-chip.lv-st-above  { color: var(--accent);  border-color: rgba(74, 222, 128, 0.35); }
+.lv-chip.lv-st-below  { color: var(--danger);  border-color: rgba(239, 68, 68, 0.35); }
+.lv-chip.lv-st-inside { color: var(--warning); border-color: rgba(245, 158, 11, 0.35); }
+.lv-chip.lv-st-na     { color: var(--text-muted); }
+.lv-chip-gex          { color: var(--lv-gex); border-color: rgba(167, 139, 250, 0.35); }
+.lv-chip.lv-stale     { opacity: 0.5; }
+
+.lv-filters { display: flex; gap: 0.25rem; margin-bottom: 0.4rem; }
+
+.lv-body { display: flex; gap: 0.4rem; align-items: flex-start; }
+.lv-ladder { flex: 1 1 auto; min-width: 0; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
+.lv-row {
+  display: grid;
+  grid-template-columns: 4px 1fr auto auto;
+  gap: 0.4rem;
+  align-items: center;
+  padding: 0.22rem 0.4rem 0.22rem 0;
+  border-top: 1px solid var(--border);
+  font-size: 0.64rem;
+}
+.lv-row:first-child { border-top: 0; }
+.lv-sw { align-self: stretch; background: var(--lv-c); border-radius: 0 2px 2px 0; }
+.lv-lbl { min-width: 0; color: var(--text-primary); overflow-wrap: anywhere; }
+.lv-bstate { display: block; font-size: 0.55rem; color: var(--text-muted); }
+.lv-px { font-variant-numeric: tabular-nums; color: var(--text-primary); white-space: nowrap; }
+.lv-dist { font-size: 0.56rem; line-height: 1.25; text-align: right; font-variant-numeric: tabular-nums; color: var(--text-muted); white-space: nowrap; }
+.lv-dist.up { color: var(--danger); }
+.lv-dist.dn { color: var(--accent); }
+.lv-tag { margin-left: 0.3rem; font-size: 0.5rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; padding: 0 0.25rem; border-radius: 2px; background: var(--bg-elevated); color: var(--text-muted); }
+.lv-tag-pos { color: var(--lv-gex); }
+.lv-row.lv-stale .lv-lbl, .lv-row.lv-stale .lv-px, .lv-row.lv-stale .lv-dist { opacity: 0.45; }
+.lv-row.lv-stale .lv-sw { opacity: 0.35; }
+.lv-now { background: rgba(96, 165, 250, 0.10); }
+.lv-now .lv-sw { background: var(--blue); }
+.lv-now .lv-lbl, .lv-now .lv-px { color: var(--blue); font-weight: 700; }
+
+.lv-rail { flex: 0 0 auto; overflow: visible; }
+.lv-r-axis { stroke: var(--border-bright); stroke-width: 1; }
+.lv-r-band { fill: var(--lv-c); fill-opacity: 0.22; stroke: var(--lv-c); stroke-opacity: 0.6; stroke-width: 0.75; }
+.lv-r-tick { stroke: var(--lv-c); stroke-width: 1.5; }
+.lv-r-band.lv-stale, .lv-r-tick.lv-stale { opacity: 0.35; }
+.lv-r-now { stroke: var(--blue); stroke-width: 2; }
+.lv-r-edge { fill: var(--text-muted); }
+.lv-r-lbl { fill: var(--text-muted); font-size: 7px; font-variant-numeric: tabular-nums; }
