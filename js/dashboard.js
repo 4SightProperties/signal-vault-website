@@ -10350,7 +10350,7 @@
         `<a class="sigv-btn" href="${_esc(_tvChartUrl(r.ticker || ''))}" target="_blank" rel="noopener noreferrer">10m chart ↗</a>` +
         `<button type="button" class="sigv-btn sigv-btn-primary" data-act="cockpit" data-ticker="${_esc(r.ticker || '')}">Open in Cockpit</button>` +
       '</div>';
-    _sigvLevelsMount(r.ticker || null);
+    _sigvLevelsMount(r.ticker || null, _sigvNum(r.fire_px));
   }
 
   // ── Key levels (drawer) ────────────────────────────────────────────────────
@@ -10375,6 +10375,7 @@
   let sigvLevelsTicker       = null;
   let sigvLevelsTimer        = null;
   let sigvLevelsFilter       = 'all';
+  let sigvLevelsFirePx       = null;    // selected signal's underlying at fire (fire_px)
 
   function _lvF2(v) { const n = _sigvNum(v); return n == null ? '—' : n.toFixed(2); }
   function _lvSigned(n, suffix) {
@@ -10404,8 +10405,9 @@
   }
 
   // Called at the end of every _renderSignalsDrawer (ticker = null when nothing selected).
-  function _sigvLevelsMount(ticker) {
+  function _sigvLevelsMount(ticker, firePx) {
     sigvLevelsTicker = ticker || null;
+    sigvLevelsFirePx = firePx > 0 ? firePx : null;
     if (!sigvLevelsTicker) { _sigvLevelsStopTimer(); return; }
     _sigvLevelsRender();
     _sigvLevelsLoad(sigvLevelsTicker, 0);
@@ -10460,7 +10462,7 @@
 
     return freshHtml + _lvSummaryHtml(levels, px, atr) + _lvChipsHtml(levels) +
       _lvFilterHtml() + '<div class="lv-body">' + _lvLadderHtml(levels, d, px, atr) +
-      _lvRailHtml(levels, px, atr) + '</div>';
+      _lvRailHtml(levels, px, atr, sigvLevelsFirePx) + '</div>';
   }
 
   // Next resistance / support: nearest level or band edge strictly above / below price.
@@ -10486,7 +10488,7 @@
     return '<div class="lv-sum">' + cell('Next resistance', up, 'sigv-neg') + cell('Next support', dn, 'sigv-pos') + '</div>';
   }
 
-  // Cloud stack: price vs 10m 5/12 (fast), 10m 34/50 (slow), 1h 34/50, 1d 34/50.
+  // Cloud stack: price vs 10m 5/12, 10m 34/50, 1h 5/12, 1h 34/50, 1d 5/12.
   function _lvChipsHtml(levels) {
     const byId = {};
     levels.forEach(l => { byId[l.id] = l; });
@@ -10498,8 +10500,9 @@
       return `<span class="lv-chip lv-st-${st || 'na'}${l && l.stale ? ' lv-stale' : ''}"` +
         ` title="${_esc(lbl)} cloud: ${_esc(txt)}${l && l.stale ? ' (stale)' : ''}">${_esc(lbl)} · ${_esc(txt)}</span>`;
     };
-    let h = chip('cloud_10m_5_12', '10m fast') + chip('cloud_10m_34_50', '10m slow') +
-            chip('cloud_1h_34_50', '1h') + chip('cloud_1d_34_50', '1d');
+    let h = chip('cloud_10m_5_12', '10m 5/12') + chip('cloud_10m_34_50', '10m 34/50') +
+            chip('cloud_1h_5_12', '1h 5/12') + chip('cloud_1h_34_50', '1h 34/50') +
+            chip('cloud_1d_5_12', '1d 5/12');
     const flip = byId.gex_gamma_flip;
     if (flip && (flip.state === 'above' || flip.state === 'below')) {
       h += `<span class="lv-chip lv-chip-gex${flip.stale ? ' lv-stale' : ''}"` +
@@ -10559,13 +10562,15 @@
     return '<div class="lv-ladder">' + h + '</div>';
   }
 
-  // To-scale rail: range = visible levels + price, ± pad, capped at price ± RAIL_ATR·ATR.
-  // Levels beyond the cap are clipped to the edge and counted in an edge marker.
-  function _lvRailHtml(levels, px, atr) {
+  // To-scale rail: range = visible levels + price + fire price, ± pad, capped at
+  // price ± RAIL_ATR·ATR. Levels beyond the cap are clipped to the edge and counted in
+  // an edge marker; a fire price beyond it is pinned to the edge, still dashed.
+  function _lvRailHtml(levels, px, atr, firePx) {
     const vis = _lvVisible(levels);
     const pts = [];
     vis.forEach(l => { if (_lvIsBand(l)) pts.push(_sigvNum(l.low), _sigvNum(l.high)); else pts.push(_sigvNum(l.price)); });
     if (px != null) pts.push(px);
+    if (firePx != null) pts.push(firePx);
     if (pts.length < 2) return '';
     let lo = Math.min(...pts), hi = Math.max(...pts);
     if (px != null && atr) {
@@ -10596,6 +10601,11 @@
         body += `<line class="lv-r-tick ${cls}" x1="4" x2="42" y1="${y(p).toFixed(1)}" y2="${y(p).toFixed(1)}">${tip}</line>`;
       }
     });
+    if (firePx != null) {
+      const fy = y(cl(firePx)).toFixed(1);
+      const off = firePx > hi ? ' (above rail range)' : firePx < lo ? ' (below rail range)' : '';
+      body += `<line class="lv-r-fire" x1="0" x2="${W}" y1="${fy}" y2="${fy}"><title>Fired at ${_lvF2(firePx)}${off}</title></line>`;
+    }
     if (px != null) {
       body += `<line class="lv-r-now" x1="0" x2="${W}" y1="${y(px).toFixed(1)}" y2="${y(px).toFixed(1)}"><title>NOW ${_lvF2(px)}</title></line>`;
     }
