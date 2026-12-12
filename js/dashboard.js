@@ -9833,6 +9833,27 @@
     if (n == null) return null;
     return Math.max(0, Math.round((Date.now() / 1000 - n) / 60));
   }
+  // Compact age: 42m / 5h / 2d (fallback-session snapshots are hours or days old).
+  function _sigvAgeTxt(min) {
+    if (min == null) return '';
+    if (min < 60) return `${min}m`;
+    if (min < 48 * 60) return `${Math.round(min / 60)}h`;
+    return `${Math.round(min / 1440)}d`;
+  }
+  // /api/signals/today serves the most recent prior session when today has no
+  // fires: is_today === false and session_date = "YYYY-MM-DD" (ET).
+  function _sigvIsFallback(env) {
+    return !!(env && env.is_today === false && /^\d{4}-\d{2}-\d{2}$/.test(String(env.session_date || '')));
+  }
+  // "2026-12-11" -> "Fri Dec 11". The date is a calendar date, so format it in UTC.
+  function _sigvSessionLbl(dateStr) {
+    const [y, m, d] = String(dateStr).split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d, 12));
+    if (!Number.isFinite(dt.getTime())) return String(dateStr);
+    const wd  = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short' }).format(dt);
+    const mon = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short' }).format(dt);
+    return `${wd} ${mon} ${dt.getUTCDate()}`;
+  }
   function _sigvContract(r) {
     const strike = _sigvNum(r.recommended_strike);
     const type   = _sigvIsPut(r.direction) ? 'P' : 'C';
@@ -9920,7 +9941,8 @@
     wrap.innerHTML =
       '<div class="univ-toolbar sigv-toolbar">' +
         '<div class="sigv-counts" id="sigvCounts">' +
-          '<span class="sigv-count"><b id="sigvCntAll">—</b> fired today</span>' +
+          '<span class="sigv-session" id="sigvSession" hidden></span>' +
+          '<span class="sigv-count"><b id="sigvCntAll">—</b> <span id="sigvCntAllLbl">fired today</span></span>' +
           '<span class="sigv-count"><b id="sigvCntLive">—</b> live</span>' +
           '<span class="sigv-count"><b id="sigvCntTp1">—</b> TP1</span>' +
           '<span class="sigv-count"><b id="sigvCntClosed">—</b> closed</span>' +
@@ -10114,6 +10136,14 @@
       if (el) el.textContent = _sigvNum(v) == null ? '—' : String(_sigvNum(v));
     };
     set('sigvCntAll', c.all); set('sigvCntLive', c.live);
+    const fb = _sigvIsFallback(env);
+    const sess = document.getElementById('sigvSession');
+    if (sess) {
+      sess.hidden = !fb;
+      sess.textContent = fb ? `Last session · ${_sigvSessionLbl(env.session_date)}` : '';
+    }
+    const allLbl = document.getElementById('sigvCntAllLbl');
+    if (allLbl) allLbl.textContent = fb ? 'fired' : 'fired today';
     set('sigvCntTp1', c.tp1); set('sigvCntClosed', c.closed);
     const byTier = {};
     (env.signals || []).forEach(r => { const t = _sigvTier(r); byTier[t] = (byTier[t] || 0) + 1; });
@@ -10148,7 +10178,9 @@
       el.innerHTML = '<div class="sigv-forming-empty">Forming: watchlist board posts at 9:50 ET</div>';
       return;
     }
-    const fired = new Set(((signalsTodayCache && signalsTodayCache.signals) || []).map(r => r.ticker));
+    // A prior session's fires say nothing about which of today's names have fired.
+    const firedToday = signalsTodayCache && !_sigvIsFallback(signalsTodayCache);
+    const fired = new Set(((firedToday && signalsTodayCache.signals) || []).map(r => r.ticker));
     const univMap = _sigvUniverseMap();
     const cands = rows
       .filter(r => r && r.ticker && !fired.has(r.ticker)
@@ -10259,7 +10291,7 @@
         `<span class="sigv-c">${_sigvContract(r)}</span>` +
         `<span class="sigv-c sigv-r">${_sigvAsk(r)}</span>` +
         `<span class="sigv-c sigv-r"><span class="${_sigvPctCls(r.last_snapshot_pct).trim()}">${_sigvPct(r.last_snapshot_pct)}</span>` +
-          (snapAge != null ? ` <span class="sigv-age" title="last 10-minute snapshot">${snapAge}m</span>` : '') + '</span>' +
+          (snapAge != null ? ` <span class="sigv-age" title="last 10-minute snapshot">${_sigvAgeTxt(snapAge)}</span>` : '') + '</span>' +
         `<span class="sigv-c sigv-r"><span class="${_sigvPctCls(best).trim()}">${_sigvPct(best)}</span></span>` +
         `<span class="sigv-c">${_sigvStatusBadge(r)}</span>` +
       '</button>';
@@ -10303,6 +10335,9 @@
     const snapAge = _sigvAgeMin(r.last_snapshot_ts);
     const best   = _sigvBest(r);
     const lines  = Array.isArray(r.setup_lines) ? r.setup_lines.filter(x => x != null && x !== '') : [];
+    // On a fallback session, the fire clock carries the session day.
+    const sessLbl = _sigvIsFallback(signalsTodayCache) ? _sigvSessionLbl(signalsTodayCache.session_date) : '';
+    const dayPfx  = sessLbl ? `${_esc(sessLbl)} ` : '';
 
     const chips = [];
     const wp = _sigvNum(r.win_probability);
@@ -10315,7 +10350,7 @@
     }
 
     const life = [];
-    if (r.fire_time) life.push(`Fired ${_esc(_fmtClockET(r.fire_time))} ET`);
+    if (r.fire_time) life.push(`Fired ${dayPfx}${_esc(_fmtClockET(r.fire_time))} ET`);
     const tp1Ts = _sigvNum(r.tp1_hit_ts);
     if (tp1Ts) life.push(`TP1 hit ${_esc(_fmtClockET(tp1Ts))} ET`);
     else if (r.status === 'TP1' || r.status === 'TP2') life.push('TP1 hit');
@@ -10334,11 +10369,11 @@
         _sigvTierBadge(r) + _sigvStatusBadge(r) +
       '</div>' +
       `<div class="sigv-d-sub">${_sigvContract(r)}${expiry} · ${_sigvS(r.setup_type) || '—'}` +
-        (r.fire_time ? ` · fired ${_esc(_fmtClockET(r.fire_time))} ET` : '') + '</div>' +
+        (r.fire_time ? ` · fired ${dayPfx}${_esc(_fmtClockET(r.fire_time))} ET` : '') + '</div>' +
       '<div class="sigv-d-stats">' +
         `<div><span class="sigv-d-lbl">Ref ask</span><span class="sigv-d-val">${_sigvAsk(r)}</span></div>` +
         `<div><span class="sigv-d-lbl">Since sig</span><span class="sigv-d-val${_sigvPctCls(r.last_snapshot_pct)}">${_sigvPct(r.last_snapshot_pct)}</span>` +
-          (snapAge != null ? `<span class="sigv-age">${snapAge}m ago</span>` : '') + '</div>' +
+          (snapAge != null ? `<span class="sigv-age">${_sigvAgeTxt(snapAge)} ago</span>` : '') + '</div>' +
         `<div><span class="sigv-d-lbl">Best</span><span class="sigv-d-val${_sigvPctCls(best)}">${_sigvPct(best)}</span></div>` +
       '</div>' +
       '<div class="sigv-d-sec">Why it fired</div>' +
@@ -10347,6 +10382,8 @@
         : '<div class="sigv-d-none">No setup checklist recorded for this fire</div>') +
       (chipsHtml ? '<div class="sigv-d-sec">Context</div><div class="sigv-d-chips">' + chipsHtml + '</div>' : '') +
       '<div class="sigv-d-sec">Key levels</div>' +
+      // /api/levels has no date parameter: it always returns current levels.
+      (sessLbl ? `<div class="sigv-d-none">Current levels — not as of ${_esc(sessLbl)}</div>` : '') +
       `<div class="lv-wrap" id="sigvLevels" data-ticker="${_esc(r.ticker || '')}"></div>` +
       '<div class="sigv-d-sec">Lifecycle</div>' +
       '<ol class="sigv-d-life">' + life.map(l => `<li>${l}</li>`).join('') + '</ol>' +

@@ -5605,6 +5605,7 @@ tr.is-spot td, tr.is-spot th { border-top: 1px solid var(--text-secondary); bord
 .sigv-toolbar { flex-wrap: wrap; row-gap: 0.3rem; }
 .sigv-counts { display: flex; gap: 0.7rem; font-size: 0.66rem; color: var(--text-muted); white-space: nowrap; }
 .sigv-count b { color: var(--text-primary); font-family: var(--font-display); font-weight: 700; }
+.sigv-session { color: var(--text-primary); font-weight: 600; }
 .sigv-filters { flex-wrap: wrap; row-gap: 0.25rem; }
 .sigv-chip-n { opacity: 0.7; font-weight: 500; margin-left: 0.1rem; }
 .sigv-chip:focus-visible,
