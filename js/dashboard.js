@@ -3628,7 +3628,7 @@
     // Both reset on next armContract call (declared in armContract's scope).
     let _ocoTpStash   = null;
     let _ocoLvlStash  = null;
-    let _ocoStopStash = null;  // custom stop price string; null → server uses sl_pct=30
+    _ocoStopStash     = null;  // reset per arm; declared in outer scope (read by _updateOcoPnl)
     // Set to true on any user interaction with the OCO panel; suppresses the 30s timer
     // re-render so an active form is never silently rebuilt under the user's hands.
     // Resets to false after placement, and naturally on next armContract call.
@@ -4694,6 +4694,10 @@
     set('cmqLimit', _confirmEntryLimitHtml(), true);
     set('cmqCost',  _confirmCostHtml(qty), true);
   }
+
+  // Custom OCO stop price string; null → server uses sl_pct=30. Outer scope because
+  // _updateOcoPnl (outer) reads it; armContract resets it and its listeners write it.
+  let _ocoStopStash = null;
 
   // Promoted to outer-closure scope so refreshArmedQuote and _updateBrokerBotCols (inner)
   // both reach it without a shim. Only reads module-level variables and DOM elements.
