@@ -33,7 +33,7 @@
   const LABELED_EACH   = 3;              // label 3 nearest above + 3 nearest below
   const LS_KEY         = 'sv.chart.overlays.v1';
   const DEFAULT_OVERLAYS = { c8_9: false, c5_12: true, c34_50: true, mtf: true,
-                             levels: true, vol: true, ext: false };
+                             levels: true, vol: true, ext: false, atrz: true };
 
   // ── STYLE — every overlay colour / alpha / dash in one place ─────────────────
   // Strongest → weakest: 10m 5/12 fill, 8/9 fill, 34/50 fill, 1h outlines, S/R zones.
@@ -60,8 +60,13 @@
     breakeven: '#22d3ee',
     sessionBreak: 'rgba(148,163,184,0.18)',
     premarket: 'rgba(148,163,184,0.07)',
+    // Saty ATR zones (prior close ± 0.75 / 1 ATR, fixed for the day): strip always, faint
+    // background only across today's regular session.
+    atrZones: { warn: 'rgba(245,165,36,0.85)', hot: 'rgba(239,68,68,0.85)',
+                warnBg: 'rgba(245,165,36,0.045)', hotBg: 'rgba(239,68,68,0.045)',
+                stripW: 3, staleAlpha: 0.4 },
     tags: { font: '600 10px system-ui, -apple-system, Segoe UI, sans-serif', bg: 'rgba(11,14,20,0.88)',
-            height: 14, padX: 4, gap: 2, rightInset: 4 },
+            height: 14, padX: 4, gap: 2, rightInset: 7 },     // clears the ATR strip
   };
   // Cluster representative when levels merge: the line sits at that level's exact price.
   const KIND_PRIORITY = ['gex', 'saty', 'vwap', 'pd', 'pm'];
@@ -259,21 +264,42 @@
   // top:        level / breakeven tags, right-aligned INSIDE the pane so they never cover
   //             the price-scale tick labels; stacked so they don't overlap each other.
   class BgPrimitive {
-    constructor() { this.breaks = []; this.pre = []; this.zones = []; this.tags = []; this._p = null; }
+    constructor() {
+      this.breaks = []; this.pre = []; this.zones = []; this.tags = []; this._p = null;
+      this.atr = null;        // {u1, u075, l075, l1, stale} | null
+      this.session = null;    // {from, to, open} today's regular-session bar times | null
+    }
     attached(p) { this._p = p; }
     detached() { this._p = null; }
     updateAllViews() {}
     requestUpdate() { if (this._p) this._p.requestUpdate(); }
     // Zones / tags / breaks never stretch the price scale — autoscale follows the bars only.
     autoscaleInfo() { return null; }
-    clear() { this.breaks = []; this.pre = []; this.zones = []; this.tags = []; this.requestUpdate(); }
+    clear() {
+      this.breaks = []; this.pre = []; this.zones = []; this.tags = [];
+      this.atr = null; this.session = null;
+      this.requestUpdate();
+    }
+    // Price bands of the ATR zones: [hi, lo, colourKey]. Beyond ±1 ATR runs off the pane.
+    _atrBands() {
+      const a = this.atr;
+      if (!a) return [];
+      return [[Infinity, a.u1, 'hot'], [a.u1, a.u075, 'warn'], [a.l075, a.l1, 'warn'], [a.l1, -Infinity, 'hot']];
+    }
+    _bandY(s, hi, lo, H) {
+      const yh = hi === Infinity ? -1 : s.priceToCoordinate(hi);
+      const yl = lo === -Infinity ? H + 1 : s.priceToCoordinate(lo);
+      if (yh == null || yl == null) return null;
+      const top = Math.max(-1, Math.min(yh, yl)), bot = Math.min(H + 1, Math.max(yh, yl));
+      return bot > top ? [top, bot] : null;
+    }
     paneViews() {
       const self = this;
       return [
         { zOrder: () => 'bottom',
           renderer: () => ({ draw() {}, drawBackground(target) { self._drawBg(target); } }) },
         { zOrder: () => 'top',
-          renderer: () => ({ draw(target) { self._drawTags(target); } }) },
+          renderer: () => ({ draw(target) { self._drawStrip(target); self._drawTags(target); } }) },
       ];
     }
     _drawBg(target) {
@@ -283,6 +309,23 @@
       const half = (ts.options().barSpacing || 6) / 2;
       target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
         const H = mediaSize.height, W = mediaSize.width;
+        if (this.atr && this.session) {
+          const Z = STYLE.atrZones;
+          const x0 = ts.timeToCoordinate(this.session.from);
+          const xl = ts.timeToCoordinate(this.session.to);
+          if (x0 != null && xl != null) {
+            const left = Math.max(0, x0 - half);
+            const right = this.session.open ? W : Math.min(W, xl + half);   // live session runs to the edge
+            ctx.globalAlpha = this.atr.stale ? Z.staleAlpha : 1;
+            for (const [hi, lo, k] of this._atrBands()) {
+              const yy = this._bandY(s, hi, lo, H);
+              if (!yy || right <= left) continue;
+              ctx.fillStyle = k === 'hot' ? Z.hotBg : Z.warnBg;
+              ctx.fillRect(left, yy[0], right - left, yy[1] - yy[0]);
+            }
+            ctx.globalAlpha = 1;
+          }
+        }
         ctx.fillStyle = STYLE.premarket;
         for (const t of this.pre) {
           const x = ts.timeToCoordinate(t);
@@ -310,6 +353,21 @@
           ctx.moveTo(xs, 0); ctx.lineTo(xs, H);
         }
         ctx.stroke();
+      });
+    }
+    _drawStrip(target) {
+      if (!this._p || !this.atr) return;
+      const s = this._p.series, Z = STYLE.atrZones;
+      target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
+        const H = mediaSize.height, x = mediaSize.width - Z.stripW;
+        ctx.globalAlpha = this.atr.stale ? Z.staleAlpha : 1;
+        for (const [hi, lo, k] of this._atrBands()) {
+          const yy = this._bandY(s, hi, lo, H);
+          if (!yy) continue;
+          ctx.fillStyle = k === 'hot' ? Z.hot : Z.warn;
+          ctx.fillRect(x, yy[0], Z.stripW, yy[1] - yy[0]);
+        }
+        ctx.globalAlpha = 1;
       });
     }
     _drawTags(target) {
@@ -518,6 +576,7 @@
 
     bg.breaks = Array.isArray(payload.session_breaks) ? payload.session_breaks.slice() : [];
     bg.pre = pre.map(b => b.t);
+    bg.session = _todaySession(all);
     _drawLevels();
     bg.requestUpdate();
 
@@ -553,6 +612,29 @@
     if (overlays.vol) volume.update(_vol(f));
   }
 
+  // Today's regular session on an intraday view: first/last bar time and whether it is
+  // still running. null on 1d, or when the latest bar is not from today's ET date (the
+  // zones are prior close ± ATR for *today*, so an older session must not be shaded).
+  function _todaySession(all) {
+    if (tf === '1d' || !all.length) return null;
+    const now = Date.now(), te = _et(now);
+    const sameDay = (ms) => { const e = _et(ms); return e.y === te.y && e.mon === te.mon && e.d === te.d; };
+    const today = all.filter(b => sameDay(b.t * 1000) && _inSession(b.t * 1000));
+    if (!today.length) return null;
+    return { from: today[0].t, to: today[today.length - 1].t, open: _inSession(now) };
+  }
+
+  // ±0.75 / ±1 ATR prices from /api/levels (null if any is missing).
+  function _atrFromLevels() {
+    if (!levelsData || levelsData.ticker !== ticker || !Array.isArray(levelsData.levels)) return null;
+    const by = {};
+    for (const l of levelsData.levels) if (l && typeof l === 'object') by[l.id] = l;
+    const ids = ['atr_upper_1', 'zone_upper_075', 'zone_lower_075', 'atr_lower_1'];
+    const [u1, u075, l075, l1] = ids.map(id => (by[id] ? _num(by[id].price) : null));
+    if ([u1, u075, l075, l1].some(v => v == null)) return null;
+    return { u1, u075, l075, l1, stale: ids.some(id => !!by[id].stale) };
+  }
+
   // ── level lines ──────────────────────────────────────────────────────────────
   function _currentPrice() {
     const f = _effectiveForming();
@@ -566,7 +648,7 @@
     if (!candles) return;
     for (const pl of levelLines) { try { candles.removePriceLine(pl); } catch (_) { /* already gone */ } }
     levelLines = [];
-    if (bg) { bg.zones = []; bg.tags = []; }
+    if (bg) { bg.zones = []; bg.tags = []; bg.atr = overlays.atrz ? _atrFromLevels() : null; }
     _pushBreakevenTag();
     if (!overlays.levels || !levelsData || levelsData.ticker !== ticker || !Array.isArray(levelsData.levels)) return;
     const px = _currentPrice();
@@ -647,7 +729,31 @@
         `Gamma flip ${_num(flip.price).toFixed(2)}: ${CHIP_STATE[flip.state][1]} — dealer positioning, not a signal` +
         (flip.stale ? ' (stale)' : ''));
     }
-    el.innerHTML = '<div class="lv-chips">' + h + '</div>';
+    el.innerHTML = '<div class="lv-chips">' + h + _dayRangeHtml() + _satyChipHtml(byId) + '</div>';
+  }
+
+  // "57% of ATR · range $4.20 / $7.35" — yellow ≥ 75 %, red ≥ 100 %.
+  function _dayRangeHtml() {
+    const atr = _num(levelsData.atr), frac = _num(levelsData.day_range_pct);
+    if (atr == null || frac == null || atr <= 0) return '';
+    const pct = frac * 100;
+    const cls = pct >= 100 ? 'cc-dr-hot' : pct >= 75 ? 'cc-dr-warn' : '';
+    const text = `${Math.round(pct)}% of ATR · range $${(frac * atr).toFixed(2)} / $${atr.toFixed(2)}`;
+    return `<span class="cc-dr ${cls}" title="Today's high−low as a share of the daily ATR">` +
+      `<span class="cc-dr-bar"><span class="cc-dr-fill" style="width:${Math.min(100, Math.max(0, pct)).toFixed(0)}%"></span></span>` +
+      `${_esc(text)}</span>`;
+  }
+
+  // "Calls > 340.38 · +1 ATR 346.00 | Puts < 336.92 · −1 ATR 331.30"
+  function _satyChipHtml(byId) {
+    const p = id => (byId[id] ? _num(byId[id].price) : null);
+    const c = p('saty_call'), u = p('atr_upper_1'), pu = p('saty_put'), l = p('atr_lower_1');
+    if (c == null || pu == null) return '';
+    const stale = ['saty_call', 'saty_put'].some(id => byId[id] && byId[id].stale);
+    const calls = `Calls > ${c.toFixed(2)}` + (u != null ? ` · +1 ATR ${u.toFixed(2)}` : '');
+    const puts  = `Puts < ${pu.toFixed(2)}` + (l != null ? ` · −1 ATR ${l.toFixed(2)}` : '');
+    return `<span class="lv-chip cc-saty${stale ? ' lv-stale' : ''}" title="Saty triggers (prior close ± 0.236 ATR) and ±1 ATR${stale ? ' (stale)' : ''}">` +
+      `<span class="cc-saty-c">${_esc(calls)}</span> <span class="cc-saty-sep">|</span> <span class="cc-saty-p">${_esc(puts)}</span></span>`;
   }
 
   // Legend: one swatch per visible overlay (colours straight from STYLE).
@@ -683,6 +789,11 @@
       line(STYLE.levels.pd, 1, null, 'PD/PM');
       line(STYLE.levels.vwap, 1, null, 'VWAP');
       line(STYLE.levels.gex, 1, null, 'GEX');
+    }
+    if (overlays.atrz) {
+      const Z = STYLE.atrZones;
+      items.push(`<span class="cc-lg"><span class="cc-lg-fill" style="background:linear-gradient(90deg,${Z.warn} 50%,${Z.hot} 50%);` +
+        `border-color:transparent"></span>ATR ±.75 / ±1</span>`);
     }
     if (overlays.ext && tf === '10m' && !_isVix(ticker)) {
       items.push(`<span class="cc-lg"><span class="cc-lg-fill" style="background:${STYLE.premarket};border-color:transparent"></span>premarket</span>`);

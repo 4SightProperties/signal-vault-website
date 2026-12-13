@@ -5835,6 +5835,21 @@ button.sigv-row:hover { background: var(--bg-elevated); }
 .lv-chip-gex          { color: var(--lv-gex); border-color: rgba(167, 139, 250, 0.35); }
 .lv-chip.lv-stale     { opacity: 0.5; }
 
+/* Day-range gauge + Saty chip (chart header, from /api/levels) */
+.cc-dr { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.6rem; padding: 0.1rem 0.4rem;
+         border-radius: 3px; border: 1px solid var(--border); background: var(--bg-elevated);
+         color: var(--text-secondary); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cc-dr-bar  { position: relative; width: 34px; height: 4px; border-radius: 2px; background: rgba(148,163,184,0.18); overflow: hidden; }
+.cc-dr-fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--text-muted); }
+.cc-dr.cc-dr-warn { color: var(--warning); border-color: rgba(245, 158, 11, 0.40); }
+.cc-dr.cc-dr-warn .cc-dr-fill { background: var(--warning); }
+.cc-dr.cc-dr-hot  { color: var(--danger);  border-color: rgba(239, 68, 68, 0.45); }
+.cc-dr.cc-dr-hot  .cc-dr-fill { background: var(--danger); }
+.cc-saty { font-variant-numeric: tabular-nums; }
+.cc-saty-c { color: var(--accent); }
+.cc-saty-p { color: var(--danger); }
+.cc-saty-sep { color: var(--text-muted); }
+
 .lv-filters { display: flex; gap: 0.25rem; margin-bottom: 0.4rem; }
 
 .lv-body { display: flex; gap: 0.4rem; align-items: flex-start; }
