@@ -35,18 +35,37 @@
   const DEFAULT_OVERLAYS = { c8_9: false, c5_12: true, c34_50: true, mtf: true,
                              levels: true, vol: true, ext: false };
 
-  // Band palettes: [up fill, down fill, up edge, down edge]
-  const BAND_COLORS = {
-    '8_9':   ['rgba(45,212,191,0.16)', 'rgba(244,114,182,0.16)', 'rgba(45,212,191,0.55)', 'rgba(244,114,182,0.55)'],
-    '5_12':  ['rgba(34,197,94,0.22)',  'rgba(239,68,68,0.22)',   'rgba(34,197,94,0.75)',  'rgba(239,68,68,0.75)'],
-    '34_50': ['rgba(59,130,246,0.18)', 'rgba(249,115,22,0.18)',  'rgba(59,130,246,0.70)', 'rgba(249,115,22,0.70)'],
+  // ── STYLE — every overlay colour / alpha / dash in one place ─────────────────
+  // Strongest → weakest: 10m 5/12 fill, 8/9 fill, 34/50 fill, 1h outlines, S/R zones.
+  const STYLE = {
+    clouds: {                                   // 10m filled bands (fast EMA vs slow EMA)
+      '5_12':  { up: 'rgba(34,197,94,0.28)',  down: 'rgba(239,68,68,0.28)',
+                 upEdge: 'rgba(34,197,94,0.95)', downEdge: 'rgba(239,68,68,0.95)', edgeWidth: 1 },
+      '8_9':   { up: 'rgba(45,212,191,0.22)', down: 'rgba(244,114,182,0.22)',
+                 upEdge: 'rgba(45,212,191,0.75)', downEdge: 'rgba(244,114,182,0.75)', edgeWidth: 1 },
+      '34_50': { up: 'rgba(59,130,246,0.16)', down: 'rgba(249,115,22,0.16)',
+                 upEdge: 'rgba(59,130,246,0.55)', downEdge: 'rgba(249,115,22,0.55)', edgeWidth: 1 },
+      provisionalAlpha: 0.55,                   // forming-bar cloud segment
+      provisionalDash: [3, 3],
+    },
+    mtf: {                                      // stepped 1h clouds on 10m — outline only, no fill
+      '5_12':  { color: '#a855f7', width: 1.5, dash: [] },      // purple, solid
+      '34_50': { color: '#8b5cf6', width: 1.5, dash: [6, 4] },  // violet, dashed
+      formingDash: [1.5, 3],                    // forming-hour step: dotted
+    },
+    zones: { fill: 'rgba(220,80,80,0.05)', border: 'rgba(220,80,80,0.55)',
+             staleFill: 'rgba(120,120,130,0.04)', staleBorder: 'rgba(120,120,130,0.40)' },
+    levels: { saty: '#f5a524', pd: '#9aa0aa', pm: '#9aa0aa', vwap: '#d946ef', gex: '#8b5cf6',
+              stale: '#5b6170', unlabeledAlpha: '55' },
+    breakeven: '#22d3ee',
+    sessionBreak: 'rgba(148,163,184,0.18)',
+    premarket: 'rgba(148,163,184,0.07)',
+    tags: { font: '600 10px system-ui, -apple-system, Segoe UI, sans-serif', bg: 'rgba(11,14,20,0.88)',
+            height: 14, padX: 4, gap: 2, rightInset: 4 },
   };
-  const MTF_COLORS = {
-    '5_12':  ['rgba(34,197,94,0.09)',  'rgba(239,68,68,0.09)',   'rgba(34,197,94,0.45)',  'rgba(239,68,68,0.45)'],
-    '34_50': ['rgba(59,130,246,0.08)', 'rgba(249,115,22,0.08)',  'rgba(59,130,246,0.42)', 'rgba(249,115,22,0.42)'],
-  };
-  const LEVEL_COLORS = { saty: '#f5a524', pd: '#9aa0aa', pm: '#9aa0aa', vwap: '#d946ef', gex: '#8b5cf6' };
-  const STALE_COLOR  = '#5b6170';
+  // Cluster representative when levels merge: the line sits at that level's exact price.
+  const KIND_PRIORITY = ['gex', 'saty', 'vwap', 'pd', 'pm'];
+  const LINE_KINDS    = ['saty', 'pd', 'pm', 'vwap', 'gex'];   // drawn as price lines
   const SHORT_LABELS = {
     saty_call: 'Saty C', saty_put: 'Saty P', atr_upper_1: '+1 ATR', atr_lower_1: '−1 ATR',
     zone_upper_075: '+.75 ATR', zone_lower_075: '−.75 ATR', pd_high: 'PDH', pd_low: 'PDL',
@@ -54,9 +73,12 @@
     gex_call_wall: 'Call wall · positioning', gex_put_wall: 'Put wall · positioning',
     gex_gamma_flip: 'γ flip · positioning', gex_gamma_magnet: 'γ magnet · positioning',
   };
+  const CLOUD_CHIPS = [['cloud_10m_5_12', '10m 5/12'], ['cloud_10m_34_50', '10m 34/50'],
+                       ['cloud_1h_5_12', '1h 5/12'], ['cloud_1h_34_50', '1h 34/50'],
+                       ['cloud_1d_5_12', '1d 5/12']];
 
   // ── module state ─────────────────────────────────────────────────────────────
-  let deps = { apiFetch: null, wsSend: null, esc: null, chipsHtml: null };
+  let deps = { apiFetch: null, wsSend: null, esc: null, onLevels: null };
   let overlays = _loadOverlays();
   let ticker = null, tf = '10m';
   let payload = null;          // last /api/bars for (ticker, tf)
@@ -67,7 +89,7 @@
   let lastFormingMsg = 0;
   let liveForming = null;      // latest forming_bar for ticker (10m window)
   let closeTimer = null, pollTimer = null, refetchDebounce = null;
-  let breakevenLine = null;
+  let breakevenLine = null, breakevenPrice = null;
   let levelLines = [];
 
   let chart = null, candles = null, volume = null, bg = null;
@@ -143,12 +165,16 @@
     return String(Math.round(v));
   }
 
-  // ── band custom series (filled area between fast `a` and slow `b`) ─────────
+  // ── band custom series ──────────────────────────────────────────────────────
+  // mode 'fill':    filled area between fast `a` and slow `b`, edge lines, colour by
+  //                 a >= b; points flagged p:true (forming bar) are drawn provisional.
+  // mode 'outline': stepped outline of a and b (no fill) — one horizontal step per bar,
+  //                 vertical risers where the value changes. `forming` = dotted.
   class BandView {
-    constructor(colors, opts) {
-      this._colors = colors;
-      this._stepped = !!(opts && opts.stepped);
-      this._dashed = !!(opts && opts.dashed);
+    constructor(style, mode, forming) {
+      this._style = style;
+      this._mode = mode;
+      this._forming = !!forming;
       this._data = null;
     }
     renderer() { const self = this; return { draw(target, pc) { self._draw(target, pc); } }; }
@@ -161,86 +187,115 @@
     _draw(target, pc) {
       const d = this._data;
       if (!d || !d.bars.length) return;
-      const from = d.visibleRange ? Math.max(0, d.visibleRange.from - 1) : 0;
-      const to   = d.visibleRange ? Math.min(d.bars.length, d.visibleRange.to + 1) : d.bars.length;
-      const half = d.barSpacing / 2;
-      const [upF, dnF, upE, dnE] = this._colors;
+      // LWC only recomputes x for bars inside visibleRange — bars outside it carry stale
+      // coordinates (after a resize/scroll), so never draw past it.
+      if (!d.visibleRange) return;
+      const from = Math.max(0, d.visibleRange.from);
+      const to   = Math.min(d.bars.length, d.visibleRange.to);
       target.useMediaCoordinateSpace(({ context: ctx }) => {
-        ctx.lineWidth = 1;
-        let prev = null;
-        for (let i = from; i < to; i++) {
-          const bar = d.bars[i];
-          const od = bar.originalData;
-          if (od.a == null || od.b == null) { prev = null; continue; }
-          const ya = pc(od.a), yb = pc(od.b);
-          if (ya == null || yb == null) { prev = null; continue; }
-          const up = od.a >= od.b;
-          const prov = this._dashed || !!od.p;
-          ctx.fillStyle   = up ? upF : dnF;
-          ctx.strokeStyle = up ? upE : dnE;
-          ctx.globalAlpha = prov && !this._dashed ? 0.55 : 1;
-          ctx.setLineDash(prov ? [3, 3] : []);
-          if (this._stepped) {
-            ctx.fillRect(bar.x - half, Math.min(ya, yb), d.barSpacing, Math.abs(ya - yb) || 1);
-            ctx.beginPath();
-            ctx.moveTo(bar.x - half, ya); ctx.lineTo(bar.x + half, ya);
-            ctx.moveTo(bar.x - half, yb); ctx.lineTo(bar.x + half, yb);
-            ctx.stroke();
-          } else if (prev) {
-            ctx.beginPath();
-            ctx.moveTo(prev.x, prev.ya); ctx.lineTo(bar.x, ya);
-            ctx.lineTo(bar.x, yb); ctx.lineTo(prev.x, prev.yb); ctx.closePath();
-            ctx.fill();
-            ctx.beginPath();
-            ctx.moveTo(prev.x, prev.ya); ctx.lineTo(bar.x, ya);
-            ctx.moveTo(prev.x, prev.yb); ctx.lineTo(bar.x, yb);
-            ctx.stroke();
-          } else {
-            const w = Math.max(2, d.barSpacing * 0.6);
-            ctx.fillRect(bar.x - w / 2, Math.min(ya, yb), w, Math.abs(ya - yb) || 1);
-          }
-          prev = { x: bar.x, ya, yb };
-        }
+        if (this._mode === 'outline') this._outline(ctx, d, from, to, pc);
+        else this._fill(ctx, d, from, to, pc);
         ctx.setLineDash([]);
         ctx.globalAlpha = 1;
       });
     }
+    _fill(ctx, d, from, to, pc) {
+      const st = this._style;
+      ctx.lineWidth = st.edgeWidth || 1;
+      let prev = null;
+      for (let i = from; i < to; i++) {
+        const bar = d.bars[i], od = bar.originalData;
+        const ya = od.a == null ? null : pc(od.a), yb = od.b == null ? null : pc(od.b);
+        if (ya == null || yb == null) { prev = null; continue; }
+        const up = od.a >= od.b;
+        ctx.fillStyle   = up ? st.up : st.down;
+        ctx.strokeStyle = up ? st.upEdge : st.downEdge;
+        ctx.globalAlpha = od.p ? STYLE.clouds.provisionalAlpha : 1;
+        ctx.setLineDash(od.p ? STYLE.clouds.provisionalDash : []);
+        if (prev) {
+          ctx.beginPath();
+          ctx.moveTo(prev.x, prev.ya); ctx.lineTo(bar.x, ya);
+          ctx.lineTo(bar.x, yb); ctx.lineTo(prev.x, prev.yb); ctx.closePath();
+          ctx.fill();
+          ctx.beginPath();
+          ctx.moveTo(prev.x, prev.ya); ctx.lineTo(bar.x, ya);
+          ctx.moveTo(prev.x, prev.yb); ctx.lineTo(bar.x, yb);
+          ctx.stroke();
+        } else {
+          const w = Math.max(2, d.barSpacing * 0.6);
+          ctx.fillRect(bar.x - w / 2, Math.min(ya, yb), w, Math.abs(ya - yb) || 1);
+        }
+        prev = { x: bar.x, ya, yb };
+      }
+    }
+    _outline(ctx, d, from, to, pc) {
+      const st = this._style;
+      const half = d.barSpacing / 2;
+      ctx.strokeStyle = st.color;
+      ctx.lineWidth = st.width;
+      ctx.setLineDash(this._forming ? STYLE.mtf.formingDash : st.dash);
+      ctx.beginPath();
+      let prev = null;
+      for (let i = from; i < to; i++) {
+        const bar = d.bars[i], od = bar.originalData;
+        const ya = od.a == null ? null : pc(od.a), yb = od.b == null ? null : pc(od.b);
+        if (ya == null || yb == null) { prev = null; continue; }
+        const x0 = bar.x - half, x1 = bar.x + half;
+        for (const [y, py] of [[ya, prev && prev.ya], [yb, prev && prev.yb]]) {
+          if (py != null && Math.abs(py - y) > 0.5) { ctx.moveTo(x0, py); ctx.lineTo(x0, y); }
+          ctx.moveTo(x0, y); ctx.lineTo(x1, y);
+        }
+        prev = { ya, yb };
+      }
+      ctx.stroke();
+    }
   }
 
-  // ── background primitive: session breaks, premarket shading, S/R zones ─────
+  // ── pane primitive ─────────────────────────────────────────────────────────
+  // background: session breaks, premarket shading, S/R zones (hairline borders + faint fill)
+  // top:        level / breakeven tags, right-aligned INSIDE the pane so they never cover
+  //             the price-scale tick labels; stacked so they don't overlap each other.
   class BgPrimitive {
-    constructor() { this.breaks = []; this.pre = []; this.zones = []; this._p = null; }
+    constructor() { this.breaks = []; this.pre = []; this.zones = []; this.tags = []; this._p = null; }
     attached(p) { this._p = p; }
     detached() { this._p = null; }
     updateAllViews() {}
     requestUpdate() { if (this._p) this._p.requestUpdate(); }
     paneViews() {
       const self = this;
-      return [{
-        zOrder: () => 'bottom',
-        renderer: () => ({ draw() {}, drawBackground(target) { self._draw(target); } }),
-      }];
+      return [
+        { zOrder: () => 'bottom',
+          renderer: () => ({ draw() {}, drawBackground(target) { self._drawBg(target); } }) },
+        { zOrder: () => 'top',
+          renderer: () => ({ draw(target) { self._drawTags(target); } }) },
+      ];
     }
-    _draw(target) {
+    _drawBg(target) {
       if (!this._p) return;
       const ts = this._p.chart.timeScale();
       const s  = this._p.series;
       const half = (ts.options().barSpacing || 6) / 2;
       target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
         const H = mediaSize.height, W = mediaSize.width;
-        ctx.fillStyle = 'rgba(148,163,184,0.07)';
+        ctx.fillStyle = STYLE.premarket;
         for (const t of this.pre) {
           const x = ts.timeToCoordinate(t);
           if (x != null) ctx.fillRect(x - half, 0, half * 2, H);
         }
+        ctx.lineWidth = 1;
         for (const z of this.zones) {
           const y1 = s.priceToCoordinate(z.high), y2 = s.priceToCoordinate(z.low);
           if (y1 == null || y2 == null) continue;
-          ctx.fillStyle = z.stale ? 'rgba(120,120,130,0.08)' : 'rgba(220,80,80,0.09)';
-          ctx.fillRect(0, Math.min(y1, y2), W, Math.max(1, Math.abs(y2 - y1)));
+          const top = Math.min(y1, y2), bot = Math.max(y1, y2);
+          ctx.fillStyle = z.stale ? STYLE.zones.staleFill : STYLE.zones.fill;
+          ctx.fillRect(0, top, W, Math.max(1, bot - top));
+          ctx.strokeStyle = z.stale ? STYLE.zones.staleBorder : STYLE.zones.border;
+          ctx.beginPath();
+          ctx.moveTo(0, Math.round(top) + 0.5); ctx.lineTo(W, Math.round(top) + 0.5);
+          ctx.moveTo(0, Math.round(bot) + 0.5); ctx.lineTo(W, Math.round(bot) + 0.5);
+          ctx.stroke();
         }
-        ctx.strokeStyle = 'rgba(148,163,184,0.18)';
-        ctx.lineWidth = 1;
+        ctx.strokeStyle = STYLE.sessionBreak;
         ctx.beginPath();
         for (const t of this.breaks) {
           const x = ts.timeToCoordinate(t);
@@ -249,6 +304,45 @@
           ctx.moveTo(xs, 0); ctx.lineTo(xs, H);
         }
         ctx.stroke();
+      });
+    }
+    _drawTags(target) {
+      if (!this._p || !this.tags.length) return;
+      const s = this._p.series;
+      const T = STYLE.tags;
+      target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
+        ctx.font = T.font;
+        ctx.textBaseline = 'middle';
+        const items = [];
+        for (const tag of this.tags) {
+          const y = s.priceToCoordinate(tag.price);
+          if (y == null || y < -T.height || y > mediaSize.height + T.height) continue;
+          const text = `${tag.text}  ${tag.price.toFixed(2)}`;
+          items.push({ y, text, color: tag.color, w: ctx.measureText(text).width + T.padX * 2 });
+        }
+        items.sort((a, b) => a.y - b.y);
+        // de-overlap: push each tag below the previous one, then pull back up from the bottom
+        const step = T.height + T.gap;
+        for (let i = 1; i < items.length; i++) items[i].yy = Math.max(items[i].y, (items[i - 1].yy ?? items[i - 1].y) + step);
+        if (items.length) items[0].yy = items[0].y;
+        for (let i = items.length - 1; i >= 0; i--) {
+          const lim = i === items.length - 1 ? mediaSize.height - T.height / 2 : items[i + 1].yy - step;
+          items[i].yy = Math.min(items[i].yy, lim);
+        }
+        for (const it of items) {
+          const x = mediaSize.width - T.rightInset - it.w;
+          const top = Math.round(it.yy - T.height / 2);
+          ctx.fillStyle = T.bg;
+          ctx.fillRect(x, top, it.w, T.height);
+          ctx.strokeStyle = it.color;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(x + 0.5, top + 0.5, it.w - 1, T.height - 1);
+          if (Math.abs(it.yy - it.y) > 1) {            // leader back to the true price
+            ctx.beginPath(); ctx.moveTo(x, it.yy); ctx.lineTo(x - 6, it.y); ctx.stroke();
+          }
+          ctx.fillStyle = it.color;
+          ctx.fillText(it.text, x + T.padX, top + T.height / 2 + 0.5);
+        }
       });
     }
   }
@@ -288,14 +382,13 @@
       crosshair: { mode: LWC.CrosshairMode ? LWC.CrosshairMode.Normal : 0 },
     });
     // bands first so candles draw on top
-    for (const name of ['34_50', '5_12', '8_9']) {
-      bands[name] = chart.addCustomSeries(new BandView(BAND_COLORS[name]), { lastValueVisible: false, priceLineVisible: false });
+    const quiet = { lastValueVisible: false, priceLineVisible: false };
+    for (const name of ['34_50', '8_9', '5_12']) {          // strongest drawn last (on top)
+      bands[name] = chart.addCustomSeries(new BandView(STYLE.clouds[name], 'fill'), quiet);
     }
     for (const name of ['34_50', '5_12']) {
-      bands['mtf_' + name]  = chart.addCustomSeries(new BandView(MTF_COLORS[name], { stepped: true }),
-        { lastValueVisible: false, priceLineVisible: false });
-      bands['mtfp_' + name] = chart.addCustomSeries(new BandView(MTF_COLORS[name], { stepped: true, dashed: true }),
-        { lastValueVisible: false, priceLineVisible: false });
+      bands['mtf_' + name]  = chart.addCustomSeries(new BandView(STYLE.mtf[name], 'outline', false), quiet);
+      bands['mtfp_' + name] = chart.addCustomSeries(new BandView(STYLE.mtf[name], 'outline', true), quiet);
     }
     volume = chart.addSeries(LWC.HistogramSeries, {
       priceScaleId: 'vol', lastValueVisible: false, priceLineVisible: false,
@@ -431,7 +524,8 @@
     if (!candles) return;
     for (const pl of levelLines) { try { candles.removePriceLine(pl); } catch (_) { /* already gone */ } }
     levelLines = [];
-    if (bg) bg.zones = [];
+    if (bg) { bg.zones = []; bg.tags = []; }
+    _pushBreakevenTag();
     if (!overlays.levels || !levelsData || levelsData.ticker !== ticker || !Array.isArray(levelsData.levels)) return;
     const px = _currentPrice();
     const levels = levelsData.levels.filter(l => l && typeof l === 'object');
@@ -441,12 +535,12 @@
         .map(l => ({ low: _num(l.low), high: _num(l.high), stale: !!l.stale }));
     }
     const pts = levels
-      .filter(l => LEVEL_COLORS[l.kind] && _num(l.price) != null)
+      .filter(l => LINE_KINDS.includes(l.kind) && _num(l.price) != null)
       .map(l => ({ price: _num(l.price), kind: l.kind, id: String(l.id || ''), label: String(l.label || ''), stale: !!l.stale }))
       .sort((x, y) => x.price - y.price);
     if (!pts.length) return;
 
-    // merge within MERGE_PCT of price (or of the level when price is unknown)
+    // merge within MERGE_PCT of price; the line sits at the representative level's price
     const ref = px || pts[pts.length - 1].price;
     const clusters = [];
     for (const p of pts) {
@@ -455,9 +549,10 @@
       else clusters.push({ items: [p] });
     }
     for (const c of clusters) {
-      c.price = c.items.reduce((s, p) => s + p.price, 0) / c.items.length;
+      const rank = p => { const i = KIND_PRIORITY.indexOf(p.kind); return i < 0 ? 99 : i; };
+      c.rep = c.items.slice().sort((x, y) => rank(x) - rank(y))[0];
+      c.price = c.rep.price;
       c.stale = c.items.every(p => p.stale);
-      c.kind = c.items[0].kind;
     }
     const labeled = new Set();
     if (px != null) {
@@ -466,29 +561,97 @@
     }
     for (const c of clusters) {
       const isLbl = labeled.has(c);
-      const base = c.stale ? STALE_COLOR : LEVEL_COLORS[c.kind];
-      const first = c.items[0];
-      let title = '';
-      if (isLbl) {
-        title = (SHORT_LABELS[first.id] || first.label.slice(0, 24)) + (c.items.length > 1 ? ` ×${c.items.length}` : '');
-        if (c.stale) title += ' (stale)';
-      }
+      const color = c.stale ? STYLE.levels.stale : STYLE.levels[c.rep.kind];
       levelLines.push(candles.createPriceLine({
-        price: c.price, color: isLbl ? base : base + '55', lineWidth: 1,
-        lineStyle: isLbl ? 0 : 1, axisLabelVisible: isLbl, title,
+        price: c.price, color: isLbl ? color : color + STYLE.levels.unlabeledAlpha, lineWidth: 1,
+        lineStyle: isLbl ? 0 : 1, axisLabelVisible: false, title: '',
       }));
+      if (isLbl && bg) {
+        let text = (SHORT_LABELS[c.rep.id] || c.rep.label.slice(0, 24)) + (c.items.length > 1 ? ` ×${c.items.length}` : '');
+        if (c.stale) text += ' · stale';
+        bg.tags.push({ price: c.price, text, color });
+      }
     }
   }
 
+  function _pushBreakevenTag() {
+    if (bg && breakevenPrice != null) bg.tags.push({ price: breakevenPrice, text: 'BE', color: STYLE.breakeven });
+  }
+
   // ── status chips (cloud state from /api/levels) ─────────────────────────────
+  // Compact chips ("1h 5/12 ▲"); full wording in the tooltip. Arrow = price vs cloud.
+  const CHIP_STATE = { above: ['▲', 'price above'], below: ['▼', 'price below'], inside: ['◆', 'price inside'] };
   function _renderStatus() {
     const el = _el('chartStatusChips');
     if (!el) return;
-    if (!levelsData || levelsData.ticker !== ticker || !Array.isArray(levelsData.levels) || !deps.chipsHtml) {
+    if (!levelsData || levelsData.ticker !== ticker || !Array.isArray(levelsData.levels)) {
       el.innerHTML = '';
       return;
     }
-    el.innerHTML = deps.chipsHtml(levelsData.levels.filter(l => l && typeof l === 'object'));
+    const byId = {};
+    levelsData.levels.forEach(l => { if (l && typeof l === 'object') byId[l.id] = l; });
+    const chip = (cls, text, title) => `<span class="lv-chip ${cls}" title="${_esc(title)}">${_esc(text)}</span>`;
+    let h = '';
+    for (const [id, lbl] of CLOUD_CHIPS) {
+      const l = byId[id];
+      const st = l && CHIP_STATE[l.state] ? l.state : null;
+      const stale = !!(l && l.stale);
+      h += chip(`lv-st-${st || 'na'}${stale ? ' lv-stale' : ''}`, `${lbl} ${st ? CHIP_STATE[st][0] : '–'}`,
+        `${lbl} cloud: ${st ? CHIP_STATE[st][1] : 'no data'}${stale ? ' (stale)' : ''}`);
+    }
+    const flip = byId.gex_gamma_flip;
+    if (flip && (flip.state === 'above' || flip.state === 'below') && _num(flip.price) != null) {
+      h += chip(`lv-chip-gex${flip.stale ? ' lv-stale' : ''}`, `γ flip ${CHIP_STATE[flip.state][0]}`,
+        `Gamma flip ${_num(flip.price).toFixed(2)}: ${CHIP_STATE[flip.state][1]} — dealer positioning, not a signal` +
+        (flip.stale ? ' (stale)' : ''));
+    }
+    el.innerHTML = '<div class="lv-chips">' + h + '</div>';
+  }
+
+  // Legend: one swatch per visible overlay (colours straight from STYLE).
+  function _renderLegend() {
+    const el = _el('chartLegend');
+    if (!el) return;
+    const items = [];
+    const fill = (k, lbl) => {
+      const c = STYLE.clouds[k];
+      items.push(`<span class="cc-lg"><span class="cc-lg-fill" style="background:linear-gradient(90deg,${c.up} 50%,${c.down} 50%);` +
+        `border-color:${c.upEdge} ${c.downEdge} ${c.downEdge} ${c.upEdge}"></span>${lbl}</span>`);
+    };
+    const line = (color, width, dash, lbl) => {
+      const style = !dash || !dash.length ? 'solid' : dash[0] < 2 ? 'dotted' : 'dashed';
+      items.push(`<span class="cc-lg"><span class="cc-lg-line" style="border-top:${Math.max(1, width)}px ${style} ${color}"></span>${lbl}</span>`);
+    };
+    const tfl = tf === '1d' ? '1d' : tf;                     // clouds follow the active timeframe
+    if (overlays.c5_12)  fill('5_12', `${tfl} 5/12`);
+    if (overlays.c8_9)   fill('8_9', `${tfl} 8/9`);
+    if (overlays.c34_50) fill('34_50', `${tfl} 34/50`);
+    if (overlays.c5_12 || overlays.c8_9 || overlays.c34_50) {
+      items.push('<span class="cc-lg cc-lg-muted"><span class="cc-lg-fill cc-lg-prov"></span>forming</span>');
+    }
+    if (tf === '10m' && overlays.mtf) {
+      line(STYLE.mtf['5_12'].color, STYLE.mtf['5_12'].width, STYLE.mtf['5_12'].dash, '1h 5/12');
+      line(STYLE.mtf['34_50'].color, STYLE.mtf['34_50'].width, STYLE.mtf['34_50'].dash, '1h 34/50');
+      line(STYLE.mtf['5_12'].color, 1, STYLE.mtf.formingDash, 'forming hr');
+    }
+    if (overlays.levels) {
+      items.push(`<span class="cc-lg"><span class="cc-lg-fill" style="background:${STYLE.zones.fill};` +
+        `border-color:${STYLE.zones.border} transparent;border-width:1px 0"></span>S/R zone</span>`);
+      line(STYLE.levels.saty, 1, null, 'Saty/ATR');
+      line(STYLE.levels.pd, 1, null, 'PD/PM');
+      line(STYLE.levels.vwap, 1, null, 'VWAP');
+      line(STYLE.levels.gex, 1, null, 'GEX');
+    }
+    if (overlays.ext && tf === '10m' && !_isVix(ticker)) {
+      items.push(`<span class="cc-lg"><span class="cc-lg-fill" style="background:${STYLE.premarket};border-color:transparent"></span>premarket</span>`);
+    }
+    el.innerHTML = items.join('');
+  }
+
+  function _notifyLevels() {
+    if (!deps.onLevels) return;
+    try { deps.onLevels(levelsData && levelsData.ticker === ticker ? levelsData : null); }
+    catch (e) { console.warn(TAG, 'onLevels hook failed:', e.message || e); }
   }
 
   // ── data loading ─────────────────────────────────────────────────────────────
@@ -529,6 +692,7 @@
       _drawLevels();
       if (bg) bg.requestUpdate();
       _renderStatus();
+      _notifyLevels();
     } catch (e) {
       console.warn(TAG, '/api/levels failed for', t, e.message || e);
     }
@@ -600,6 +764,7 @@
       b.disabled = na;
       b.classList.toggle('na', na);
     });
+    _renderLegend();
   }
 
   function _bindControls() {
@@ -652,11 +817,15 @@
         _drawLevels();
       }
       _renderStatus();
+      _notifyLevels();
       _syncControls();
       _msg(ticker ? 'Loading…' : 'Select a ticker');
       _subscribe();
       if (ticker) { _loadBars(false); _loadLevels(true); }
     }, 'setTicker'),
+
+    // Current /api/levels payload for the focused ticker (null until loaded).
+    currentLevels() { return levelsData && levelsData.ticker === ticker ? levelsData : null; },
 
     onWsOpen: _safe(function () {
       subscribed = null;           // server side lost the subscription with the socket
@@ -678,10 +847,15 @@
       if (!candles) return;
       if (breakevenLine) { try { candles.removePriceLine(breakevenLine); } catch (_) { /* gone */ } breakevenLine = null; }
       const p = _num(price);
-      if (p == null || p <= 0) return;
-      breakevenLine = candles.createPriceLine({
-        price: p, color: '#22d3ee', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'BE',
-      });
+      breakevenPrice = p != null && p > 0 ? p : null;
+      if (breakevenPrice != null) {
+        breakevenLine = candles.createPriceLine({
+          price: breakevenPrice, color: STYLE.breakeven, lineWidth: 1, lineStyle: 2,
+          axisLabelVisible: false, title: '',
+        });
+      }
+      _drawLevels();                 // rebuilds the tag list (levels + BE)
+      if (bg) bg.requestUpdate();
     }, 'breakeven'),
   };
 

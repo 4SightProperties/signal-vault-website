@@ -150,6 +150,9 @@
   let srLevelsCache        = null;  // /api/sr_levels result for focused ticker
   let chainArmedCloudLevels = null; // five cloud SR edges frozen at arm (direction-appropriate)
   let focusGexCache        = null;  // /api/gex result for focused ticker (admin)
+  // Analytics GEX FLIP cell: flip from /api/levels (same value the chart draws) +
+  // admin/elite terrain line from /api/gex. Two async sources → one renderer.
+  let _gexCell = { levelsLoaded: false, flip: null, terrainHtml: null, terrainStale: false };
   let matrixProjCache      = null;  // {levels, projResults} — for qty-only rerenders
   let payoutCurveCache     = null;  // range-mode response — for qty/as-of rerenders
   let chainAtr             = null;  // Wilder EWM ATR14 from _sr_atr_context at chain load
@@ -1723,7 +1726,7 @@
         window.CockpitChart.init({
           apiFetch,
           esc: _esc,
-          chipsHtml: _lvChipsHtml,
+          onLevels: _gexFlipFromLevels,
           wsSend: (obj) => {
             if (!wsConn || wsConn.readyState !== WebSocket.OPEN) return false;
             wsConn.send(JSON.stringify(obj));
@@ -2192,6 +2195,7 @@
   }
 
   function _resetAnalyticsCells() {
+    _gexCell = { levelsLoaded: false, flip: null, terrainHtml: null, terrainStale: false };
     const ids = ['acIvRank', 'acImpliedMove', 'acGexFlip', 'acPcFlow'];
     ids.forEach(id => {
       const el = document.getElementById(id);
@@ -2205,6 +2209,8 @@
 
   async function loadAnalytics(ticker) {
     _resetAnalyticsCells();
+    // Re-focus of the same ticker: the chart keeps its levels, so re-apply the flip now.
+    if (window.CockpitChart) _gexFlipFromLevels(window.CockpitChart.currentLevels());
     try {
       const data = await apiFetch(`/api/analytics?ticker=${encodeURIComponent(ticker)}`);
       if (!data) return;
@@ -8988,28 +8994,60 @@
   }
 
   // ── Analytics strip GEX stat row ──────────────────────────────────────────
-  // Replaces the single gamma_flip value with a compact 2-line terrain summary.
+  // Line 1: gamma flip from /api/levels (gex_gamma_flip — the same value the chart
+  // draws), "· stale" + faded cell when stale. Line 2 (admin/elite): terrain summary
+  // from /api/gex. _renderGexCell() composes both whichever arrives first.
 
-  async function loadGexFlipCell(ticker) {
+  function _gexFlipFromLevels(levelsPayload) {
+    try {
+      const levels = levelsPayload && Array.isArray(levelsPayload.levels) ? levelsPayload.levels : null;
+      if (!levels || levelsPayload.ticker !== focusedTicker) return;
+      const f = levels.find(l => l && l.id === 'gex_gamma_flip');
+      const price = f ? parseFloat(f.price) : NaN;
+      _gexCell.levelsLoaded = true;
+      _gexCell.flip = Number.isFinite(price) ? { price, stale: !!f.stale } : null;
+      _renderGexCell();
+    } catch (e) {
+      console.warn('[chart] GEX flip cell update failed:', e && e.message ? e.message : e);
+    }
+  }
+
+  function _renderGexCell() {
     const valueEl = document.getElementById('acGexFlip');
     const cellEl  = document.getElementById('acCellGexFlip');
     if (!valueEl) return;
+    const f = _gexCell.flip;
+    if (!_gexCell.levelsLoaded && !_gexCell.terrainHtml) return;   // still '···'
+    let flipHtml;
+    if (f) {
+      flipHtml = `<span class="gex-ac-flip${f.stale ? ' stale' : ''}">γ flip ${_esc(fmtPrice(f.price))}` +
+        `${f.stale ? '<span class="gex-ac-stale"> · stale</span>' : ''}</span>`;
+    } else {
+      flipHtml = `<span class="gex-ac-flip na">${_gexCell.levelsLoaded ? 'γ flip —' : 'γ flip ···'}</span>`;
+    }
+    valueEl.innerHTML = flipHtml + (_gexCell.terrainHtml || '');
+    valueEl.style.color = '';
+    if (cellEl) cellEl.classList.toggle('stale', !!(f && f.stale) || _gexCell.terrainStale);
+  }
+
+  async function loadGexFlipCell(ticker) {
+    const valueEl = document.getElementById('acGexFlip');
+    if (!valueEl) return;
 
     if (!ticker) {
-      valueEl.textContent = '—';
-      valueEl.style.color = 'var(--text-muted)';
-      if (cellEl) cellEl.classList.remove('stale');
+      _gexCell.terrainHtml = null; _gexCell.terrainStale = false;
+      _renderGexCell();
       return;
     }
 
     try {
       const gex = await apiFetch(`/api/gex?ticker=${encodeURIComponent(ticker)}`);
+      if (ticker !== focusedTicker) return;
       focusGexCache = (gex && gex.available) ? gex : null;
 
       if (!gex || !gex.available) {
-        valueEl.textContent = '—';
-        valueEl.style.color = 'var(--text-muted)';
-        if (cellEl) cellEl.classList.remove('stale');
+        _gexCell.terrainHtml = null; _gexCell.terrainStale = false;
+        _renderGexCell();
         return;
       }
 
@@ -9034,15 +9072,15 @@
         ? (gex.net_gex_dir >= 0 ? '+' : '') + gex.net_gex_dir.toFixed(1)
         : '—';
 
-      valueEl.style.color = '';
-      valueEl.innerHTML =
+      _gexCell.terrainHtml =
         `<span class="gex-ac-regime gex-ac-regime-${regimeCls}">${regimeText}</span>` +
         `<span class="gex-ac-levels">PW ${pw} · MG ${mag} · CW ${cw} · γ${ng}</span>`;
-      if (cellEl) cellEl.classList.toggle('stale', !!gex.stale_exposure);
+      _gexCell.terrainStale = !!gex.stale_exposure;
+      _renderGexCell();
 
     } catch (_) {
-      valueEl.textContent = '—';
-      valueEl.style.color = 'var(--text-muted)';
+      _gexCell.terrainHtml = null; _gexCell.terrainStale = false;
+      _renderGexCell();
     }
   }
 
