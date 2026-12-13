@@ -5,6 +5,8 @@
 //       bars), clouds_provisional (forming bar only), 10m mtf (stepped 1h 5/12 + 34/50,
 //       forming + provisional), session_breaks, pre (premarket 5m, ext=1)
 //   GET /api/levels?ticker=                      level lines + cloud status chips
+//   Lower pane (LWC v5 pane 1, shares the time scale): Volume · RVOL · Cloud spread ·
+//   VIX (GET /api/bars?ticker=VIX&tf= + /api/levels?ticker=VIX), selection persisted.
 //   ws  {type:"subscribe_bars", ticker} → {type:"forming_bar", ticker, tf:"10m", bar}
 //
 // Live forming candle: stocks update from forming_bar pushes; VIX / tickers with no
@@ -33,7 +35,13 @@
   const LABELED_EACH   = 3;              // label 3 nearest above + 3 nearest below
   const LS_KEY         = 'sv.chart.overlays.v1';
   const DEFAULT_OVERLAYS = { c8_9: false, c5_12: true, c34_50: true, mtf: true,
-                             levels: true, vol: true, ext: false, atrz: true };
+                             levels: true, ext: false, atrz: true };
+  const LOWER_LS       = 'sv.chart.lower.v1';
+  const LOWER_MODES    = ['vol', 'rvol', 'spread', 'vix'];
+  const DEFAULT_LOWER  = { mode: 'vol', vixInv: false };
+  const RVOL_N         = 20;             // RVOL = bar volume / mean of the previous 20 bars
+  const RVOL_MIN_N     = 5;              // fewer prior bars than this → no RVOL value
+  const VIX_LEVEL_IDS  = ['saty_call', 'saty_put', 'atr_upper_1', 'atr_lower_1', 'pd_high', 'pd_low'];
 
   // ── STYLE — every overlay colour / alpha / dash in one place ─────────────────
   // Strongest → weakest: 10m 5/12 fill, 8/9 fill, 34/50 fill, 1h outlines, S/R zones.
@@ -58,6 +66,13 @@
     levels: { saty: '#f5a524', pd: '#9aa0aa', pm: '#9aa0aa', vwap: '#d946ef', gex: '#8b5cf6',
               stale: '#5b6170', unlabeledAlpha: '55' },
     breakeven: '#22d3ee',
+    lower: {                                    // lower pane
+      volUp: 'rgba(34,197,94,0.45)', volDown: 'rgba(239,68,68,0.45)',
+      rvolHi: 'rgba(34,197,94,0.60)', rvolLo: 'rgba(148,163,184,0.38)', rvolLine: '#9aa0aa',
+      spreadUp: 'rgba(34,197,94,0.65)', spreadDown: 'rgba(239,68,68,0.65)',
+      vixUp: '#22c55e', vixDown: '#ef4444',
+      stretchMain: 3, stretchLower: 1,
+    },
     sessionBreak: 'rgba(148,163,184,0.18)',
     premarket: 'rgba(148,163,184,0.07)',
     // Saty ATR zones (prior close ± 0.75 / 1 ATR, fixed for the day): strip always, faint
@@ -100,7 +115,13 @@
   let breakevenLine = null, breakevenPrice = null;
   let levelLines = [];
 
-  let chart = null, candles = null, volume = null, bg = null;
+  let lower = _loadLower();    // {mode: 'vol'|'rvol'|'spread'|'vix'|null, vixInv}
+  let lowerRefs = {};          // series living in pane 1 for the current mode
+  let lowerLines = [];         // price lines on lower series (RVOL 1.0×, VIX levels)
+  let lastAll = [];            // bars currently shown on the main pane (premarket + session + forming)
+  let vixPayload = null, vixLevels = null, vixLevelsTs = 0, vixSeq = 0;
+
+  let chart = null, candles = null, bg = null;
   const bands = {};            // name -> series (8_9, 5_12, 34_50, mtf_5_12, mtf_34_50, mtfp_5_12, mtfp_34_50)
 
   // ── helpers ─────────────────────────────────────────────────────────────────
@@ -130,6 +151,24 @@
       console.warn(TAG, 'overlay prefs unreadable:', e.message || e);
       return { ...DEFAULT_OVERLAYS };
     }
+  }
+  function _loadLower() {
+    try {
+      const o = JSON.parse(localStorage.getItem(LOWER_LS) || 'null');
+      const out = { ...DEFAULT_LOWER };
+      if (o && typeof o === 'object') {
+        if (o.mode === null || LOWER_MODES.includes(o.mode)) out.mode = o.mode;
+        if (typeof o.vixInv === 'boolean') out.vixInv = o.vixInv;
+      }
+      return out;
+    } catch (e) {
+      console.warn(TAG, 'lower-pane prefs unreadable:', e.message || e);
+      return { ...DEFAULT_LOWER };
+    }
+  }
+  function _saveLower() {
+    try { localStorage.setItem(LOWER_LS, JSON.stringify(lower)); }
+    catch (e) { console.warn(TAG, 'lower-pane prefs not saved:', e.message || e); }
   }
   function _saveOverlays() {
     try { localStorage.setItem(LS_KEY, JSON.stringify(overlays)); }
@@ -439,7 +478,7 @@
       layout: { background: { color: 'transparent' }, textColor: '#8b93a1', fontSize: 10,
                 attributionLogo: true },                 // license requirement — keep ON
       grid: { vertLines: { color: 'rgba(148,163,184,0.05)' }, horzLines: { color: 'rgba(148,163,184,0.06)' } },
-      rightPriceScale: { borderColor: 'rgba(148,163,184,0.15)', scaleMargins: { top: 0.06, bottom: 0.12 } },
+      rightPriceScale: { borderColor: 'rgba(148,163,184,0.15)', scaleMargins: { top: 0.06, bottom: 0.06 } },
       timeScale: { borderColor: 'rgba(148,163,184,0.15)', timeVisible: true, secondsVisible: false,
                    rightOffset: 4, tickMarkFormatter: _tickFormatter },
       localization: { timeFormatter: _timeFormatter },
@@ -457,18 +496,170 @@
       bands['mtf_' + name]  = chart.addCustomSeries(new BandView(STYLE.mtf[name], 'outline', false), quiet);
       bands['mtfp_' + name] = chart.addCustomSeries(new BandView(STYLE.mtf[name], 'outline', true), quiet);
     }
-    volume = chart.addSeries(LWC.HistogramSeries, {
-      priceScaleId: 'vol', lastValueVisible: false, priceLineVisible: false,
-      priceFormat: { type: 'custom', formatter: _fmtVol, minMove: 1 },
-    });
-    volume.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 }, visible: false });
     candles = chart.addSeries(LWC.CandlestickSeries, {
       upColor: '#22c55e', downColor: '#ef4444', borderVisible: false,
       wickUpColor: '#22c55e', wickDownColor: '#ef4444',
     });
     bg = new BgPrimitive();
     candles.attachPrimitive(bg);
+    _buildLower();
     return true;
+  }
+
+  // ── lower pane ──────────────────────────────────────────────────────────────
+  // Pane 1 holds only the selected mode's series; switching modes removes them all (LWC
+  // drops an empty pane, so "none" gives the main pane the full height).
+  function _clearLower() {
+    for (const k of Object.keys(lowerRefs)) { try { chart.removeSeries(lowerRefs[k]); } catch (_) { /* gone */ } }
+    lowerRefs = {};
+    lowerLines = [];
+  }
+  function _buildLower() {
+    if (!chart) return;
+    _clearLower();
+    const L = STYLE.lower, P = 1;
+    const quiet = { lastValueVisible: false, priceLineVisible: false };
+    if (lower.mode === 'vol') {
+      lowerRefs.vol = chart.addSeries(LWC.HistogramSeries,
+        { ...quiet, priceFormat: { type: 'custom', formatter: _fmtVol, minMove: 1 } }, P);
+    } else if (lower.mode === 'rvol') {
+      lowerRefs.rvol = chart.addSeries(LWC.HistogramSeries,
+        { ...quiet, priceFormat: { type: 'custom', formatter: v => v.toFixed(2) + '×', minMove: 0.01 } }, P);
+      lowerLines.push(lowerRefs.rvol.createPriceLine({
+        price: 1, color: L.rvolLine, lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: '1.0×' }));
+    } else if (lower.mode === 'spread') {
+      lowerRefs.spread = chart.addSeries(LWC.HistogramSeries,
+        { ...quiet, priceFormat: { type: 'price', precision: 2, minMove: 0.01 } }, P);
+    } else if (lower.mode === 'vix') {
+      lowerRefs.vixBand = chart.addCustomSeries(new BandView(STYLE.clouds['5_12'], 'fill'), quiet, P);
+      lowerRefs.vix = chart.addSeries(LWC.CandlestickSeries, {
+        borderVisible: false, priceLineVisible: false, lastValueVisible: true,
+        priceFormat: { type: 'price', precision: 2, minMove: 0.01 } }, P);
+      _applyVixInvert();
+    }
+    const panes = chart.panes();
+    if (panes.length > 1) {
+      panes[0].setStretchFactor(L.stretchMain);
+      panes[1].setStretchFactor(L.stretchLower);
+      const first = lowerRefs.vix || lowerRefs.vol || lowerRefs.rvol || lowerRefs.spread;
+      if (first) first.priceScale().applyOptions({ scaleMargins: { top: 0.12, bottom: 0.04 } });
+    }
+  }
+  // Inverted: the scale flips so a falling VIX plots up; candle colours swap with it so
+  // "up on screen" stays green.
+  function _applyVixInvert() {
+    const v = lowerRefs.vix;
+    if (!v) return;
+    const L = STYLE.lower, inv = !!lower.vixInv;
+    const up = inv ? L.vixDown : L.vixUp, down = inv ? L.vixUp : L.vixDown;
+    v.applyOptions({ upColor: up, downColor: down, wickUpColor: up, wickDownColor: down });
+    v.priceScale().applyOptions({ invertScale: inv });
+  }
+
+  // RVOL per bar: volume / mean volume of the previous RVOL_N bars of the same kind
+  // (premarket bars are left blank on 10m — they'd compare against session volume).
+  function _rvolData(all) {
+    const L = STYLE.lower;
+    const out = [], hist = [];
+    for (const b of all) {
+      const isPre = tf === '10m' && !_inSession(b.t * 1000);
+      if (isPre) { out.push({ time: b.t }); continue; }
+      const prev = hist.slice(-RVOL_N);
+      const avg = prev.length >= RVOL_MIN_N ? prev.reduce((a, x) => a + x, 0) / prev.length : null;
+      if (avg && avg > 0) {
+        const r = (b.v || 0) / avg;
+        out.push({ time: b.t, value: r, color: r >= 1 ? L.rvolHi : L.rvolLo });
+      } else out.push({ time: b.t });
+      hist.push(b.v || 0);
+    }
+    return out;
+  }
+
+  function _spreadData(all, forming) {
+    const L = STYLE.lower;
+    const pts = {};
+    const c = payload && payload.clouds && payload.clouds['5_12'];
+    if (Array.isArray(c)) for (const p of c) { const a = _num(p.a), b = _num(p.b); if (a != null && b != null) pts[p.t] = a - b; }
+    const pp = payload && payload.clouds_provisional && payload.clouds_provisional['5_12'];
+    if (forming && pp && pp.t === forming.t && pts[pp.t] == null) {
+      const a = _num(pp.a), b = _num(pp.b);
+      if (a != null && b != null) pts[pp.t] = a - b;
+    }
+    return all.map(b => (pts[b.t] == null ? { time: b.t }
+      : { time: b.t, value: pts[b.t], color: pts[b.t] >= 0 ? L.spreadUp : L.spreadDown }));
+  }
+
+  // VIX candles + its 5/12 band, restricted to the main pane's bar times so the lower
+  // pane can never add time points (which would shift the main chart's bar spacing).
+  function _vixData(all) {
+    const times = new Set(all.map(b => b.t));
+    const vp = vixPayload;
+    if (!vp || !Array.isArray(vp.bars)) return { c: [], band: [] };
+    const bars = vp.bars.slice();
+    if (vp.forming && (!bars.length || vp.forming.t > bars[bars.length - 1].t)) bars.push(vp.forming);
+    const c = bars.filter(b => times.has(b.t) && _num(b.c) != null).map(_candle);
+    const cl = (vp.clouds && vp.clouds['5_12']) || [];
+    const band = cl.filter(p => times.has(p.t)).map(p => ({ time: p.t, a: _num(p.a), b: _num(p.b) }));
+    const pp = vp.clouds_provisional && vp.clouds_provisional['5_12'];
+    if (pp && times.has(pp.t) && (!band.length || pp.t > band[band.length - 1].time)) {
+      band.push({ time: pp.t, a: _num(pp.a), b: _num(pp.b), p: true });
+    }
+    return { c, band };
+  }
+
+  function _drawVixLevels() {
+    const v = lowerRefs.vix;
+    if (!v) return;
+    for (const pl of lowerLines) { try { v.removePriceLine(pl); } catch (_) { /* gone */ } }
+    lowerLines = [];
+    if (!vixLevels || !Array.isArray(vixLevels.levels)) return;
+    for (const l of vixLevels.levels) {
+      if (!l || !VIX_LEVEL_IDS.includes(l.id) || _num(l.price) == null) continue;
+      const color = l.stale ? STYLE.levels.stale : (STYLE.levels[l.kind] || STYLE.levels.pd);
+      lowerLines.push(v.createPriceLine({
+        price: _num(l.price), color, lineWidth: 1, lineStyle: 1, axisLabelVisible: false,
+        title: SHORT_LABELS[l.id] || String(l.label || '').slice(0, 12),
+      }));
+    }
+  }
+
+  function _renderLower() {
+    if (!chart) return;
+    const all = lastAll;
+    const forming = _effectiveForming();
+    const L = STYLE.lower;
+    if (lowerRefs.vol) {
+      lowerRefs.vol.setData(all.map(b => ({ time: b.t, value: b.v || 0, color: b.c >= b.o ? L.volUp : L.volDown })));
+    }
+    if (lowerRefs.rvol) lowerRefs.rvol.setData(_rvolData(all));
+    if (lowerRefs.spread) lowerRefs.spread.setData(_spreadData(all, forming));
+    if (lowerRefs.vix) {
+      const d = _vixData(all);
+      lowerRefs.vix.setData(d.c);
+      lowerRefs.vixBand.setData(overlays.c5_12 ? d.band : []);
+      _drawVixLevels();
+    }
+  }
+
+  async function _loadVix(forceLevels) {
+    if (lower.mode !== 'vix' || !deps.apiFetch || !ticker) return;
+    const seq = ++vixSeq, tok = viewToken, f = tf;
+    try {
+      const reqs = [deps.apiFetch(`/api/bars?ticker=VIX&tf=${f}`)];
+      const needLv = forceLevels || !vixLevels || Date.now() - vixLevelsTs > LEVELS_TTL_MS - 2000;
+      if (needLv) reqs.push(deps.apiFetch('/api/levels?ticker=VIX'));
+      const [b, lv] = await Promise.all(reqs);
+      if (seq !== vixSeq || tok !== viewToken || f !== tf || lower.mode !== 'vix') return;   // superseded
+      if (b && Array.isArray(b.bars)) vixPayload = b;
+      else console.warn(TAG, 'unexpected VIX /api/bars payload');
+      if (needLv) {
+        if (lv && Array.isArray(lv.levels)) { vixLevels = lv; vixLevelsTs = Date.now(); }
+        else console.warn(TAG, 'unexpected VIX /api/levels payload');
+      }
+      _renderLower();
+    } catch (e) {
+      console.warn(TAG, 'VIX lower pane load failed:', e.message || e);
+    }
   }
 
   function _msg(text, loading) {
@@ -492,7 +683,10 @@
     if (refetchDebounce) { clearTimeout(refetchDebounce); refetchDebounce = null; }
     if (!chart) return;
     candles.setData([]);
-    volume.setData([]);
+    lastAll = [];
+    vixPayload = null;                 // tf-dependent; VIX levels are tf-independent and kept
+    vixSeq++;
+    for (const k of Object.keys(lowerRefs)) lowerRefs[k].setData([]);
     for (const k of Object.keys(bands)) bands[k].setData([]);
     for (const pl of levelLines) { try { candles.removePriceLine(pl); } catch (_) { /* already gone */ } }
     levelLines = [];
@@ -504,10 +698,6 @@
 
   // ── rendering ────────────────────────────────────────────────────────────────
   function _candle(b) { return { time: b.t, open: b.o, high: b.h, low: b.l, close: b.c }; }
-  function _vol(b) {
-    return { time: b.t, value: b.v || 0,
-             color: b.c >= b.o ? 'rgba(34,197,94,0.28)' : 'rgba(239,68,68,0.28)' };
-  }
 
   // Forming candle actually shown: server forming, overridden by the live stream for 10m,
   // or with the stream's high/low/close merged in for the forming 1h / 1d candle.
@@ -538,7 +728,8 @@
     if (forming && (!all.length || forming.t > all[all.length - 1].t)) all.push(forming);
 
     candles.setData(all.map(_candle));
-    volume.setData(overlays.vol ? all.map(_vol) : []);
+    lastAll = all;
+    _renderLower();
 
     const clouds = payload.clouds || {};
     const prov = payload.clouds_provisional || {};
@@ -609,7 +800,10 @@
     const last = data.length ? data[data.length - 1] : null;
     if (last && f.t < last.time) return;             // older than shown — ignore
     candles.update(_candle(f));
-    if (overlays.vol) volume.update(_vol(f));
+    // keep the lower pane on the same forming bar (RVOL / volume move with it)
+    if (lastAll.length && lastAll[lastAll.length - 1].t === f.t) lastAll = lastAll.slice(0, -1).concat([f]);
+    else if (!lastAll.length || f.t > lastAll[lastAll.length - 1].t) lastAll = lastAll.concat([f]);
+    if (lowerRefs.vol || lowerRefs.rvol) _renderLower();
   }
 
   // Today's regular session on an intraday view: first/last bar time and whether it is
@@ -798,6 +992,9 @@
     if (overlays.ext && tf === '10m' && !_isVix(ticker)) {
       items.push(`<span class="cc-lg"><span class="cc-lg-fill" style="background:${STYLE.premarket};border-color:transparent"></span>premarket</span>`);
     }
+    const LOWER_LBL = { vol: 'Volume', rvol: `RVOL vs ${RVOL_N}-bar avg · dashed 1.0×`,
+                        spread: '5−12 EMA spread', vix: `VIX ${tf}${lower.vixInv ? ' (inverted)' : ''}` };
+    if (lower.mode) items.push(`<span class="cc-lg cc-lg-muted">Lower: ${_esc(LOWER_LBL[lower.mode])}</span>`);
     el.innerHTML = items.join('');
   }
 
@@ -826,6 +1023,7 @@
       if (liveForming && data.forming && liveForming.t < data.forming.t) liveForming = null;
       if (liveForming && !data.forming && data.bars.length && liveForming.t <= data.bars[data.bars.length - 1].t) liveForming = null;
       _render(keepRange);
+      _loadVix(false);
     } catch (e) {
       console.warn(TAG, '/api/bars failed for', t, f, e.message || e);
       if (tok === viewToken && seq === loadSeq && !payload) _msg('Bars unavailable');
@@ -918,6 +1116,17 @@
       b.disabled = na;
       b.classList.toggle('na', na);
     });
+    document.querySelectorAll('#chartLowerChips [data-lower]').forEach(b => {
+      const on = b.dataset.lower === lower.mode;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', String(on));
+    });
+    const inv = document.querySelector('#chartLowerChips [data-lower-inv]');
+    if (inv) {
+      inv.hidden = lower.mode !== 'vix';
+      inv.classList.toggle('active', !!lower.vixInv);
+      inv.setAttribute('aria-pressed', String(!!lower.vixInv));
+    }
     _renderLegend();
   }
 
@@ -943,6 +1152,26 @@
       if (k === 'ext') _loadBars(true);
       else _render(true);
     }, 'overlay toggle'));
+    const lowWrap = _el('chartLowerChips');
+    if (lowWrap) lowWrap.addEventListener('click', _safe(e => {
+      const inv = e.target.closest('[data-lower-inv]');
+      if (inv) {
+        lower.vixInv = !lower.vixInv;
+        _saveLower();
+        _applyVixInvert();
+        _syncControls();
+        return;
+      }
+      const b = e.target.closest('[data-lower]');
+      if (!b || !LOWER_MODES.includes(b.dataset.lower)) return;
+      lower.mode = lower.mode === b.dataset.lower ? null : b.dataset.lower;   // click active → hide pane
+      _saveLower();
+      _syncControls();
+      if (!chart) return;
+      _buildLower();
+      _renderLower();
+      if (lower.mode === 'vix') _loadVix(false);
+    }, 'lower pane'));
   }
 
   // ── public API ──────────────────────────────────────────────────────────────
