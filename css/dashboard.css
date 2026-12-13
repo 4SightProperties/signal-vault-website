@@ -1207,6 +1207,16 @@ body { overflow: hidden; height: 100vh; height: 100dvh; display: flex; flex-dire
 .cc-dot.lv-st-below  { background: #ef4444; }
 .cc-dot.lv-st-inside { background: #f59e0b; }
 .cc-rip .lv-stale { opacity: 0.5; }
+/* Cloud basis: a non-signal basis is amber everywhere it shows (never mistaken for the scanner's) */
+.cc-rip.cc-rip-alt { border: 1px dashed #f59e0b; }
+.cc-rip.cc-rip-alt .cc-rip-lbl { color: #fbbf24; background: rgba(245,158,11,0.12); }
+.cc-dot.cc-dot-ref { box-shadow: 0 0 0 1px var(--text-muted) inset; opacity: 0.55; }   /* 1h 5/12: reference only */
+.cc-basis-row .cc-chip { padding: 0.1rem 0.4rem; }
+.cc-basis-row .cc-chip.cc-basis-sig.active { border-color: #22c55e; }
+.cc-basis-row .cc-chip.active:not(.cc-basis-sig) { border-color: #f59e0b; color: #fbbf24; }
+.cc-basis-badge { position: absolute; top: 4px; left: 6px; z-index: 4; pointer-events: auto; cursor: default;
+                  padding: 0.12rem 0.4rem; border: 1px dashed #f59e0b; border-radius: 3px;
+                  background: rgba(11,14,20,0.82); color: #fbbf24; font-size: 0.6rem; font-weight: 600; }
 
 /* Analytics strip: empty cells take no space; the strip goes when all are empty */
 .cc-analytics-inline .cmd-analytics-cell.cc-ac-empty { display: none; }

@@ -1,7 +1,7 @@
 // chart.js — Cockpit chart (center column) on TradingView Lightweight Charts v5.
 //
 // Data
-//   GET /api/bars?ticker=&tf=10m|1h|1d[&ext=1]  candles, forming bar, clouds (aligned to
+//   GET /api/bars?ticker=&tf=10m|1h|1d[&ext=1]&basis=rth|ext|23h  candles, forming bar, clouds (aligned to
 //       bars), clouds_provisional (forming bar only), 10m mtf (stepped 1h 5/12 + 34/50,
 //       forming + provisional), session_breaks, pre (premarket 5m, ext=1 — aggregated to
 //       10m client-side so premarket spacing matches the session bars)
@@ -14,7 +14,11 @@
 //   Levels popover ("Levels ▾"): one checkbox per level kind + "Labels: nearest 4 / all /
 //   none", persisted (sv.chart.levels.v1). A hidden kind draws nothing — no line, no tag
 //   (price lines and the zone primitive never drive autoscale anyway).
-//   Layers popover ("Layers ▾"): cloud / 1h / premarket / ATR-zone toggles (sv.chart.overlays.v1).
+//   Layers popover ("Layers ▾"): cloud / 1h / premarket / ATR-zone toggles (sv.chart.overlays.v1),
+//   and the cloud Basis row (sv.chart.basis.v1): RTH · signals (the live scanner's bars, default)
+//   / Extended 04–20 / 23h. Basis = the bars the 10m + 1h clouds are computed on (server side);
+//   the Ext toggle still only decides which candles are drawn. A non-signal basis is flagged
+//   amber on the chart and in the cloud-state block so it is never read as what the scanner sees.
 //   No legend row: the two popovers carry the swatches.
 //   @ price: click the main pane → purple dotted "@ price" line + deps.onAtPrice(price);
 //   cleared by the header chip, setAtPrice(null) or a ticker change.
@@ -50,6 +54,13 @@
   const DEFAULT_OVERLAYS = { c8_9: false, c5_12: true, c34_50: true, mtf: true,
                              ext: false, atrz: true };
   const LV_LS = 'sv.chart.levels.v1';
+  const BASIS_LS     = 'sv.chart.basis.v1';
+  const SIGNAL_BASIS = 'rth';                                  // the live scanner's basis
+  const BASES = [
+    { key: 'rth', label: 'RTH',      title: 'Regular session bars 09:30–16:00 (incl. the 16:00 bar), clock-hour 1h — exactly what the live scanner computes clouds on' },
+    { key: 'ext', label: 'Extended', title: 'Bars 04:00–20:00 ET — display only, not what the scanner sees' },
+    { key: '23h', label: '23h',      title: 'Every bar except the 20:00–21:00 gap (incl. overnight) — display only, not what the scanner sees' },
+  ];
   // A level belongs to the first group that matches its id (ids) or kind.
   const LEVEL_GROUPS = [
     { key: 'saty',   label: 'Saty triggers',                  ids: ['saty_call', 'saty_put'] },
@@ -71,7 +82,8 @@
     { key: 'c5_12',  label: '5/12 cloud',            sw: () => STYLE.clouds['5_12'].sw },
     { key: 'c34_50', label: '34/50 cloud',           sw: () => STYLE.clouds['34_50'].sw },
     { key: 'c8_9',   label: '8/9 cloud',             sw: () => STYLE.clouds['8_9'].sw },
-    { key: 'mtf',    label: '1h clouds (10m only)',  sw: () => [STYLE.mtf['5_12'].sw[1], STYLE.mtf['34_50'].sw[0]] },
+    { key: 'mtf',    label: '1h clouds (10m only; 5/12 ref)', sw: () => [STYLE.mtf['5_12'].sw[1], STYLE.mtf['34_50'].sw[0]],
+      title: '1h 34/50 is what the scanner uses; 1h 5/12 is reference only (the scanner does not compute it)' },
     { key: 'ext',    label: 'Premarket bars (10m)',  sw: () => ['rgba(148,163,184,0.45)', 'rgba(148,163,184,0.45)'] },
     { key: 'atrz',   label: 'ATR zones',             sw: () => [STYLE.atrZones.warn, STYLE.atrZones.hot] },
   ];
@@ -146,6 +158,7 @@
   let deps = { apiFetch: null, wsSend: null, esc: null, onLevels: null, onAtPrice: null };
   let overlays = _loadOverlays();
   let lvPrefs = _loadLv();
+  let basis = _loadBasis();
   let ticker = null, tf = '10m';
   let payload = null;          // last /api/bars for (ticker, tf)
   let levelsData = null, levelsTs = 0, levelsFor = null;
@@ -199,6 +212,30 @@
       return { ...DEFAULT_OVERLAYS };
     }
   }
+  function _loadBasis() {
+    try {
+      const v = JSON.parse(localStorage.getItem(BASIS_LS) || 'null');
+      return BASES.some(b => b.key === v) ? v : SIGNAL_BASIS;
+    } catch (e) {
+      console.warn(TAG, 'basis pref unreadable:', e.message || e);
+      return SIGNAL_BASIS;
+    }
+  }
+  function _saveBasis() {
+    try { localStorage.setItem(BASIS_LS, JSON.stringify(basis)); }
+    catch (e) { console.warn(TAG, 'basis pref not saved:', e.message || e); }
+  }
+  // Basis the shown payload was actually computed on (null: VIX / no payload).
+  function _payloadBasis() {
+    return payload && payload.ticker === ticker && typeof payload.basis === 'string' ? payload.basis : null;
+  }
+  function _basisLabel(k) { const d = BASES.find(b => b.key === k); return d ? d.label : String(k); }
+  function _basisUnavailable(k) {
+    if (_isVix(ticker)) return k !== SIGNAL_BASIS;
+    const av = payload && payload.ticker === ticker ? payload.basis_available : null;
+    return !!(av && av[k] === false);
+  }
+
   function _loadLv() {
     const out = { on: { ...DEFAULT_LV.on }, labels: DEFAULT_LV.labels };
     try {
@@ -973,6 +1010,7 @@
       bands['mtfp_' + name].setData(dotted);
     }
 
+    _renderBasisBadge();
     bg.breaks = Array.isArray(payload.session_breaks) ? payload.session_breaks.slice() : [];
     bg.pre = pre.map(b => b.t);
     bg.session = _todaySession(all);
@@ -1105,26 +1143,79 @@
     if (bg && breakevenPrice != null) bg.tags.push({ price: breakevenPrice, text: 'BE', color: STYLE.breakeven });
   }
 
+  // ── cloud-basis badge (on the chart, non-signal basis only) ─────────────────
+  function _renderBasisBadge() {
+    const host = _el('cockpitChart');
+    const wrap = host && host.parentElement;
+    if (!wrap) return;
+    let el = _el('chartBasisBadge');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'chartBasisBadge';
+      el.className = 'cc-basis-badge';
+      el.hidden = true;
+      wrap.appendChild(el);
+    }
+    const pb = _payloadBasis();
+    const show = !!(pb && pb !== SIGNAL_BASIS && tf !== '1d');
+    el.hidden = !show;
+    if (show) {
+      el.textContent = `Clouds: ${_basisLabel(pb)} bars · not signal basis`;
+      el.title = `10m / 1h clouds computed on ${_basisLabel(pb)} bars. The live scanner uses ${_basisLabel(SIGNAL_BASIS)}.`;
+    }
+  }
+
   // ── status chips (cloud state from /api/levels) ─────────────────────────────
   // Compact chips ("1h 5/12 ▲"); full wording in the tooltip. Arrow = price vs cloud.
   const CHIP_STATE = { above: ['▲', 'price above'], below: ['▼', 'price below'], inside: ['◆', 'price inside'] };
+  // 10m / 1h cells come from the /api/bars basis_state (same basis as the drawn clouds);
+  // without one (VIX, not loaded yet) they fall back to /api/levels. 1d always from levels.
+  function _basisCells() {
+    const bs = payload && payload.ticker === ticker ? payload.basis_state : null;
+    if (!bs || typeof bs !== 'object' || bs.basis !== _payloadBasis()) return null;
+    const out = {};
+    for (const tfl of ['10m', '1h']) {
+      const c = bs[tfl];
+      for (const n of ['5_12', '34_50']) {
+        const v = c && c[n];
+        out[`cloud_${tfl}_${n}`] = {
+          state: v && CHIP_STATE[v.state] ? v.state : null, stale: false,
+          warm: !!(c && c.warm), ref: !!(v && v.reference_only),
+        };
+      }
+    }
+    return { basis: bs.basis, signals: !!bs.signals, cells: out };
+  }
+
   function _renderStatus() {
     const el = _el('chartStatusChips');
     if (!el) return;
-    if (!levelsData || levelsData.ticker !== ticker || !Array.isArray(levelsData.levels)) {
+    const haveLv = !!(levelsData && levelsData.ticker === ticker && Array.isArray(levelsData.levels));
+    const bc = _basisCells();
+    if (!haveLv && !bc) {
       el.innerHTML = '';
       return;
     }
     const byId = {};
-    levelsData.levels.forEach(l => { if (l && typeof l === 'object') byId[l.id] = l; });
+    if (haveLv) levelsData.levels.forEach(l => { if (l && typeof l === 'object') byId[l.id] = l; });
+    if (bc) Object.assign(byId, bc.cells);
     const chip = (cls, text, title) => `<span class="lv-chip ${cls}" title="${_esc(title)}">${_esc(text)}</span>`;
     const stOf = id => { const l = byId[id]; return { st: l && CHIP_STATE[l.state] ? l.state : null, stale: !!(l && l.stale) }; };
     const desc = (tfl, id, lbl) => {
       const { st, stale } = stOf(id);
-      return `${tfl} ${lbl}: ${st ? CHIP_STATE[st][1] : 'no data'}${stale ? ' (stale)' : ''}`;
+      const l = byId[id] || {};
+      return `${tfl} ${lbl}: ${st ? CHIP_STATE[st][1] : 'no data'}${stale ? ' (stale)' : ''}` +
+        (l.ref ? ' — reference only, the scanner does not compute 1h 5/12' : '') +
+        (bc && tfl !== '1d' && l.warm === false ? ' (not warm: < 150 bars on this basis)' : '');
     };
-    // Ripster block: 10m 5/12 + 34/50 as filled cells, then 1h / 1d as dots (detail in tooltips)
-    let h = '<span class="cc-rip"><span class="cc-rip-lbl">10m</span>';
+    // Ripster block: 10m 5/12 + 34/50 as filled cells, then 1h / 1d as dots (detail in tooltips).
+    // Label carries the cloud basis ("10m · 23h"); a non-signal basis is styled amber.
+    const alt = !!(bc && !bc.signals);
+    const bLbl = bc ? ` · ${_basisLabel(bc.basis)}` : '';
+    const bTitle = !bc ? '' : bc.signals
+      ? `10m / 1h cloud state on ${_basisLabel(bc.basis)} bars — the live scanner's basis`
+      : `10m / 1h cloud state on ${_basisLabel(bc.basis)} bars — NOT what the scanner sees (signals use ${_basisLabel(SIGNAL_BASIS)})`;
+    let h = `<span class="cc-rip${alt ? ' cc-rip-alt' : ''}"><span class="cc-rip-lbl" title="${_esc(bTitle)}">10m${_esc(bLbl)}</span>`;
     for (const [id, lbl] of RIP_CELLS) {
       const { st, stale } = stOf(id);
       h += `<span class="cc-rip-cell lv-st-${st || 'na'}${stale ? ' lv-stale' : ''}" title="${_esc(desc('10m', id, lbl) + ' cloud')}">` +
@@ -1134,7 +1225,8 @@
       const title = cells.map(([id, lbl]) => desc(tfl, id, lbl)).join(' · ');
       h += `<span class="cc-rip-mtf" title="${_esc(title)}">${tfl}` + cells.map(([id]) => {
         const { st, stale } = stOf(id);
-        return `<i class="cc-dot lv-st-${st || 'na'}${stale ? ' lv-stale' : ''}"></i>`;
+        const ref = byId[id] && byId[id].ref ? ' cc-dot-ref' : '';
+        return `<i class="cc-dot lv-st-${st || 'na'}${stale ? ' lv-stale' : ''}${ref}"></i>`;
       }).join('') + '</span>';
     }
     h += '</span>';
@@ -1184,15 +1276,20 @@
     const tok = viewToken;
     const t = ticker, f = tf;
     const ext = overlays.ext && f === '10m' && !_isVix(t) ? '&ext=1' : '';
+    const bs = _isVix(t) ? '' : `&basis=${encodeURIComponent(basis)}`;
+    const want = basis;
     try {
-      const data = await deps.apiFetch(`/api/bars?ticker=${encodeURIComponent(t)}&tf=${f}${ext}`);
+      const data = await deps.apiFetch(`/api/bars?ticker=${encodeURIComponent(t)}&tf=${f}${ext}${bs}`);
       if (tok !== viewToken || seq !== loadSeq || t !== ticker || f !== tf) return;   // superseded
+      if (!_isVix(t) && want !== basis) return;                                     // basis changed meanwhile
       if (!data || !Array.isArray(data.bars)) {
         console.warn(TAG, 'unexpected /api/bars payload for', t, f);
         if (!payload) _msg('Bars unavailable');
         return;
       }
       payload = data;
+      _syncControls();
+      _renderStatus();
       if (liveForming && data.forming && liveForming.t < data.forming.t) liveForming = null;
       if (liveForming && !data.forming && data.bars.length && liveForming.t <= data.bars[data.bars.length - 1].t) liveForming = null;
       _render(keepRange);
@@ -1289,6 +1386,17 @@
       const row = cb.closest('.cc-lv-opt');
       if (row) row.classList.toggle('na', na);
     });
+    document.querySelectorAll('#chartLayersList [data-basis]').forEach(b => {
+      const k = b.dataset.basis;
+      const on = k === basis;
+      const na = _basisUnavailable(k);
+      b.classList.toggle('active', on);
+      b.classList.toggle('na', na);
+      b.setAttribute('aria-pressed', String(on));
+      b.disabled = na && !on;
+      const d = BASES.find(x => x.key === k);
+      b.title = na ? `${d ? d.label : k}: no bars on this basis for ${ticker || 'this ticker'}` : (d ? d.title : '');
+    });
     document.querySelectorAll('#chartLowerChips [data-lower]').forEach(b => {
       const on = b.dataset.lower === lower.mode;
       b.classList.toggle('active', on);
@@ -1324,6 +1432,14 @@
       if (k === 'ext') _loadBars(true);
       else _render(true);
     }, 'overlay toggle'));
+    if (ovWrap) ovWrap.addEventListener('click', _safe(e => {
+      const b = e.target.closest('[data-basis]');
+      if (!b || b.disabled || !BASES.some(x => x.key === b.dataset.basis) || b.dataset.basis === basis) return;
+      basis = b.dataset.basis;
+      _saveBasis();
+      _syncControls();
+      _loadBars(true);
+    }, 'basis change'));
     const lowWrap = _el('chartLowerChips');
     if (lowWrap) lowWrap.addEventListener('click', _safe(e => {
       const inv = e.target.closest('[data-lower-inv]');
@@ -1348,8 +1464,13 @@
 
   // Another window (cockpit ↔ pop-out) changed a saved pref: apply it here.
   function _onPrefsChanged(ev) {
-    if (!ev || (ev.key !== LS_KEY && ev.key !== LOWER_LS && ev.key !== LV_LS)) return;
-    if (ev.key === LV_LS) {
+    if (!ev || (ev.key !== LS_KEY && ev.key !== LOWER_LS && ev.key !== LV_LS && ev.key !== BASIS_LS)) return;
+    if (ev.key === BASIS_LS) {
+      const before = basis;
+      basis = _loadBasis();
+      _syncControls();
+      if (basis !== before) _loadBars(true);
+    } else if (ev.key === LV_LS) {
       lvPrefs = _loadLv();
       _applyLevelPrefs();
     } else if (ev.key === LS_KEY) {
@@ -1431,9 +1552,14 @@
     if (!list) return;
     list.innerHTML = LAYER_DEFS.map(d => {
       const [c1, c2] = d.sw();
-      return `<label class="cc-lv-opt"><input type="checkbox" data-ov="${d.key}">` +
+      return `<label class="cc-lv-opt"${d.title ? ` title="${_esc(d.title)}"` : ''}><input type="checkbox" data-ov="${d.key}">` +
         `<span class="cc-ly-sw" style="background:linear-gradient(90deg,${c1} 50%,${c2} 50%)"></span>${_esc(d.label)}</label>`;
-    }).join('');
+    }).join('') +
+      '<div class="cc-lv-labels cc-basis-row" role="group" aria-label="Cloud basis" ' +
+      'title="Bars the 10m / 1h clouds are computed on. Candles are unchanged (see Premarket bars)."><span>Basis</span>' +
+      BASES.map(b => `<button type="button" class="cc-chip${b.key === SIGNAL_BASIS ? ' cc-basis-sig' : ''}" data-basis="${b.key}" ` +
+        `aria-pressed="false">${_esc(b.label)}${b.key === SIGNAL_BASIS ? ' · signals' : ''}</button>`).join('') +
+      '</div>';
   }
 
   function _bindLevelsPop() {
