@@ -3,7 +3,8 @@
 // Data
 //   GET /api/bars?ticker=&tf=10m|1h|1d[&ext=1]  candles, forming bar, clouds (aligned to
 //       bars), clouds_provisional (forming bar only), 10m mtf (stepped 1h 5/12 + 34/50,
-//       forming + provisional), session_breaks, pre (premarket 5m, ext=1)
+//       forming + provisional), session_breaks, pre (premarket 5m, ext=1 — aggregated to
+//       10m client-side so premarket spacing matches the session bars)
 //   GET /api/levels?ticker=                      level lines + cloud status chips
 //   Lower pane (LWC v5 pane 1, shares the time scale): Volume · RVOL · Cloud spread ·
 //   VIX (GET /api/bars?ticker=VIX&tf= + /api/levels?ticker=VIX), selection persisted.
@@ -799,6 +800,24 @@
   // ── rendering ────────────────────────────────────────────────────────────────
   function _candle(b) { return { time: b.t, open: b.o, high: b.h, low: b.l, close: b.c }; }
 
+  // Premarket 5m → 10m. 10-minute buckets aligned to the epoch are aligned to 09:30 ET too
+  // (ET offsets are whole hours), so floor(t / 600) lands on the session's 10m grid. A
+  // bucket inside regular hours, or on a time a session bar already has, is dropped.
+  function _aggPre10(pre, bars) {
+    const sessionTimes = new Set(bars.map(b => b.t));
+    const out = new Map();
+    const src = pre.filter(b => b && _num(b.t) != null && _num(b.o) != null && _num(b.h) != null &&
+                                _num(b.l) != null && _num(b.c) != null)
+                   .sort((x, y) => x.t - y.t);
+    for (const b of src) {
+      const t = Math.floor(b.t / 600) * 600;
+      const a = out.get(t);
+      if (!a) out.set(t, { t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v || 0 });
+      else { a.h = Math.max(a.h, b.h); a.l = Math.min(a.l, b.l); a.c = b.c; a.v += b.v || 0; }
+    }
+    return [...out.values()].filter(a => !sessionTimes.has(a.t) && !_inSession(a.t * 1000));
+  }
+
   // Forming candle actually shown: server forming, overridden by the live stream for 10m,
   // or with the stream's high/low/close merged in for the forming 1h / 1d candle.
   function _effectiveForming() {
@@ -822,7 +841,7 @@
     const prevLen = keepRange && candles.data ? candles.data().length : 0;
 
     const bars = (payload.bars || []).filter(b => b && _num(b.t) != null && _num(b.c) != null);
-    const pre  = (overlays.ext && tf === '10m' && Array.isArray(payload.pre)) ? payload.pre : [];
+    const pre  = (overlays.ext && tf === '10m' && Array.isArray(payload.pre)) ? _aggPre10(payload.pre, bars) : [];
     const forming = _effectiveForming();
     const all = pre.concat(bars).sort((x, y) => x.t - y.t);
     if (forming && (!all.length || forming.t > all[all.length - 1].t)) all.push(forming);
