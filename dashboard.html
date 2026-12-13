@@ -7,7 +7,7 @@
   <title>Signal Vault — Command Center</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="stylesheet" href="css/style.css">
-  <link rel="stylesheet" href="css/dashboard.css?v=20261212d">
+  <link rel="stylesheet" href="css/dashboard.css?v=20261212e">
 </head>
 <body>
 
@@ -176,7 +176,7 @@
   <!-- ══ CENTER: Ticker focus ═══════════════════════════════════════════════ -->
   <section class="cmd-col cmd-col-center">
 
-    <!-- Merged focus header: ticker/price info + TV link + search -->
+    <!-- Merged focus header: ticker/price info + search -->
     <div class="dash-focus-header">
       <div class="price-strip-placeholder" id="priceStripPlaceholder">click a row to focus</div>
       <div class="price-strip-data" id="priceStripData" style="display:none">
@@ -186,9 +186,6 @@
           <span class="price-strip-change" id="priceStripChange" style="display:none"></span>
           <span class="price-strip-note" id="priceStripNote">ref</span>
         </div>
-        <a class="price-strip-tv-btn" id="priceStripTvBtn" href="#" target="_blank" rel="noopener">
-          Open 10m chart in TradingView ↗
-        </a>
       </div>
       <div class="dash-search-bar">
         <input class="dash-search-input" id="tickerSearch" type="text"
@@ -197,38 +194,69 @@
       </div>
     </div>
 
-    <!-- MTF clouds row — wired to /api/mtf on ticker focus -->
-    <div class="cmd-mtf-row">
-      <div class="cmd-mtf-cell" id="mtfCell10m">
-        <span class="cmd-mtf-tf">10m</span>
-        <span class="cmd-mtf-badge blocked" id="mtfBadge10m">— awaiting —</span>
+    <!-- Chart panel (js/chart.js) — sits above the chain. Height follows the center
+         layout state on .cmd-col-center[data-layout]: browse ~55%, selected ~35%,
+         position = chart grows, chain collapses to its header row. -->
+    <section class="cc-chart-panel" id="chartPanel">
+      <div class="cc-chart-header">
+        <div class="cc-chip-group" id="chartTfChips" role="group" aria-label="Timeframe">
+          <button type="button" class="cc-chip" data-tf="10m">10m</button>
+          <button type="button" class="cc-chip" data-tf="1h">1h</button>
+          <button type="button" class="cc-chip" data-tf="1d">Daily</button>
+        </div>
+        <div class="cc-status" id="chartStatus">
+          <div class="cc-status-chips" id="chartStatusChips"></div>
+          <span class="cc-pm-chip" title="Premarket range break"><span class="cc-pm-lbl">PM</span>
+            <span class="cmd-mtf-badge blocked" id="mtfBadgePm">—</span></span>
+        </div>
+        <div class="cc-chip-group" id="chartOverlayChips" role="group" aria-label="Overlays">
+          <button type="button" class="cc-chip cc-ov" data-ov="c8_9">8/9</button>
+          <button type="button" class="cc-chip cc-ov cc-ov-512" data-ov="c5_12">5/12</button>
+          <button type="button" class="cc-chip cc-ov cc-ov-3450" data-ov="c34_50">34/50</button>
+          <button type="button" class="cc-chip cc-ov" data-ov="mtf" title="Stepped 1h 5/12 + 34/50 clouds (10m only)">1h</button>
+          <button type="button" class="cc-chip cc-ov" data-ov="levels">Lvls</button>
+          <button type="button" class="cc-chip cc-ov" data-ov="vol">Vol</button>
+          <button type="button" class="cc-chip cc-ov" data-ov="ext" title="Premarket bars (10m, stocks)">Ext</button>
+        </div>
+        <button type="button" class="cc-chip cc-drawer-btn" id="chartDetailsBtn" aria-expanded="false"
+                title="ATR / structural levels panel">Levels ▾</button>
+        <button type="button" class="cc-collapse-btn" id="chartCollapseBtn" aria-expanded="true"
+                title="Collapse chart">▾</button>
       </div>
-      <div class="cmd-mtf-cell" id="mtfCell30m">
-        <span class="cmd-mtf-tf">30m</span>
-        <span class="cmd-mtf-badge blocked" id="mtfBadge30m">— awaiting —</span>
+      <!-- Analytics strip — wired to /api/analytics on ticker focus (inline in chart header) -->
+      <div class="cmd-analytics-strip cc-analytics-inline">
+        <div class="cmd-analytics-cell" id="acCellIvRank">
+          <div class="cmd-ac-label">IV Rank</div>
+          <div class="cmd-ac-value" id="acIvRank" style="color:var(--text-muted)">— awaiting —</div>
+        </div>
+        <div class="cmd-analytics-cell" id="acCellImpliedMove">
+          <div class="cmd-ac-label">Implied Move</div>
+          <div class="cmd-ac-value" id="acImpliedMove" style="color:var(--text-muted)">—</div>
+        </div>
+        <div class="cmd-analytics-cell" id="acCellGexFlip">
+          <div class="cmd-ac-label">GEX Flip</div>
+          <div class="cmd-ac-value" id="acGexFlip" style="color:var(--text-muted)">—</div>
+        </div>
+        <div class="cmd-analytics-cell" id="acCellPcFlow">
+          <div class="cmd-ac-label">P/C Flow</div>
+          <div class="cmd-ac-value" id="acPcFlow" style="color:var(--text-muted)">—</div>
+        </div>
       </div>
-      <div class="cmd-mtf-cell" id="mtfCell1h">
-        <span class="cmd-mtf-tf">1H</span>
-        <span class="cmd-mtf-badge blocked" id="mtfBadge1h">— awaiting —</span>
+      <!-- Watchlist-derived ATR / structural levels — collapsible under the chart header -->
+      <div class="cc-details" id="chartDetails" hidden>
+        <div class="dash-levels-panel">
+          <div class="dash-levels-header">
+            <span class="dash-levels-source" id="levelsSource">no ticker selected</span>
+          </div>
+          <div class="dash-levels-grid" id="levelsGrid"></div>
+          <div class="dash-structural-levels" id="levelsStructural"></div>
+        </div>
       </div>
-      <div class="cmd-mtf-cell" id="mtfCellDaily">
-        <span class="cmd-mtf-tf">Daily</span>
-        <span class="cmd-mtf-badge blocked" id="mtfBadgeDaily">— awaiting —</span>
+      <div class="cc-chart-body">
+        <div id="cockpitChart" class="cc-chart-canvas"></div>
+        <div class="cc-chart-msg" id="chartMsg">Select a ticker</div>
       </div>
-      <div class="cmd-mtf-cell" id="mtfCellPm">
-        <span class="cmd-mtf-tf">PM</span>
-        <span class="cmd-mtf-badge blocked" id="mtfBadgePm">—</span>
-      </div>
-    </div>
-
-    <!-- Watchlist-derived levels for the focused ticker -->
-    <div class="dash-levels-panel">
-      <div class="dash-levels-header">
-        <span class="dash-levels-source" id="levelsSource">no ticker selected</span>
-      </div>
-      <div class="dash-levels-grid" id="levelsGrid"></div>
-      <div class="dash-structural-levels" id="levelsStructural"></div>
-    </div>
+    </section>
 
     <!-- Option chain panel (live — /api/chain backend wired) -->
     <div class="dash-chain-panel">
@@ -247,31 +275,13 @@
           </select>
           <button class="chain-refresh-btn" id="chainRefreshBtn" title="Reload chain">↻</button>
         </div>
+        <button type="button" class="cc-collapse-btn" id="chainCollapseBtn" aria-expanded="true"
+                title="Collapse option chain">▾</button>
       </div>
       <div id="chainBody" class="dash-panel-body">
         <div class="dash-placeholder">Select a ticker to load chain</div>
       </div>
       <div id="chainCockpit" class="chain-cockpit-footer"></div>
-    </div>
-
-    <!-- Analytics strip — wired to /api/analytics on ticker focus -->
-    <div class="cmd-analytics-strip">
-      <div class="cmd-analytics-cell" id="acCellIvRank">
-        <div class="cmd-ac-label">IV Rank</div>
-        <div class="cmd-ac-value" id="acIvRank" style="color:var(--text-muted)">— awaiting —</div>
-      </div>
-      <div class="cmd-analytics-cell" id="acCellImpliedMove">
-        <div class="cmd-ac-label">Implied Move</div>
-        <div class="cmd-ac-value" id="acImpliedMove" style="color:var(--text-muted)">—</div>
-      </div>
-      <div class="cmd-analytics-cell" id="acCellGexFlip">
-        <div class="cmd-ac-label">GEX Flip</div>
-        <div class="cmd-ac-value" id="acGexFlip" style="color:var(--text-muted)">—</div>
-      </div>
-      <div class="cmd-analytics-cell" id="acCellPcFlow">
-        <div class="cmd-ac-label">P/C Flow</div>
-        <div class="cmd-ac-value" id="acPcFlow" style="color:var(--text-muted)">—</div>
-      </div>
     </div>
 
   </section>
@@ -567,6 +577,9 @@
 <script src="js/config.js"></script>
 <script src="js/discord-auth.js"></script>
 <script src="js/grid.js?v=20261112b"></script>
-<script src="js/dashboard.js?v=20261212d"></script>
+<!-- TradingView Lightweight Charts — version pinned; attribution logo stays on (license) -->
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.4.0/dist/lightweight-charts.standalone.production.js"></script>
+<script src="js/chart.js?v=20261212e"></script>
+<script src="js/dashboard.js?v=20261212e"></script>
 </body>
 </html>

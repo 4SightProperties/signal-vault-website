@@ -33,6 +33,8 @@
   let watchlistDataCache  = [];   // last watchlist rows — used by levels panel
   let signalTickersToday  = {};   // ticker -> most recent fire_time for today (ET) — used by watchlist row markers
   let focusedTicker      = null; // ticker currently loaded in center column
+  let _centerOverride    = { chart: null, chain: null };  // chart/chain collapse: null = auto | true | false
+  const CHART_DETAILS_LS = 'sv.chart.details.v1';         // ATR/structural levels drawer open state
   let openConsoleId      = null; // position_id of the currently expanded management console
   let _restingInterval   = null; // setInterval handle for the resting-orders poll
   let _restingOpenSym    = null; // option_symbol whose resting orders are being polled
@@ -433,6 +435,7 @@
     panelHealthTimer = setInterval(loadPanelHealth, 90_000);
     positionsTimer   = setInterval(loadPositions,    5_000);
     setupCenterPanel();
+    setupCockpitChart();
     _initTooltip();
     setupConsoleHandlers();
     // Projection grid (js/grid.js) authenticates through this file's own apiPost.
@@ -496,6 +499,7 @@
     wsConn.onopen = () => {
       wsRetries = 0;
       setWsStatus('connected', 'Live');
+      if (window.CockpitChart) window.CockpitChart.onWsOpen();
     };
 
     wsConn.onmessage = (ev) => {
@@ -504,6 +508,8 @@
 
       if (msg.type === 'positions_init' || msg.type === 'positions') {
         renderPositions(msg.data || []);
+      } else if (msg.type === 'forming_bar' || msg.type === 'bars_subscribed' || msg.type === 'error') {
+        if (window.CockpitChart) window.CockpitChart.onWsMessage(msg);
       }
       // ping — no action needed (WS heartbeat only)
     };
@@ -529,6 +535,7 @@
 
   function renderPositions(positions) {
     currentPositions = positions;
+    _updateCenterLayout();
 
     const body  = document.getElementById('positionsBody');
     const count = document.getElementById('positionCount');
@@ -1667,6 +1674,100 @@
     putBtn.className  = val === 'bearish' ? 'chain-bias-btn active-put'  : 'chain-bias-btn inactive';
   }
 
+  // ── Cockpit chart + center layout states ─────────────────────────────────
+  // .cmd-col-center[data-layout]:
+  //   browse    no strike armed            → chart ~55 %, chain compact
+  //   selected  a strike armed             → chain expands, chart ~35 %
+  //   position  open position on the focused ticker → chart grows, chain collapses
+  //             to its header row
+  // Per-panel collapse toggles override the automatic state until the next focus
+  // (_centerOverride / CHART_DETAILS_LS are declared with the center-panel state above).
+
+  function _strikeBreakeven(s, bias) {
+    const k   = parseFloat(s && s.strike);
+    const bid = parseFloat(s && s.bid), ask = parseFloat(s && s.ask);
+    if (!(k > 0) || !(ask > 0)) return null;
+    const mid = bid > 0 ? (bid + ask) / 2 : ask;
+    return bias === 'bearish' ? k - mid : k + mid;
+  }
+
+  function _hasOpenPositionFor(t) {
+    if (!t) return false;
+    return (currentPositions || []).some(p => p && p.ticker === t &&
+      (p.contracts_open == null || Number(p.contracts_open) > 0));
+  }
+
+  function _updateCenterLayout() {
+    try {
+      const col = document.querySelector('.cmd-col-center');
+      if (!col) return;
+      const state = _hasOpenPositionFor(focusedTicker) ? 'position'
+        : armedContract ? 'selected' : 'browse';
+      const chainCollapsed = _centerOverride.chain != null ? _centerOverride.chain : state === 'position';
+      const chartCollapsed = _centerOverride.chart === true;
+      col.dataset.layout = state;
+      col.classList.toggle('cc-chain-collapsed', chainCollapsed);
+      col.classList.toggle('cc-chart-collapsed', chartCollapsed);
+      const chainBtn = document.getElementById('chainCollapseBtn');
+      const chartBtn = document.getElementById('chartCollapseBtn');
+      if (chainBtn) { chainBtn.setAttribute('aria-expanded', String(!chainCollapsed)); chainBtn.textContent = chainCollapsed ? '▸' : '▾'; }
+      if (chartBtn) { chartBtn.setAttribute('aria-expanded', String(!chartCollapsed)); chartBtn.textContent = chartCollapsed ? '▸' : '▾'; }
+    } catch (e) {
+      console.warn('[chart] layout update failed:', e && e.message ? e.message : e);
+    }
+  }
+
+  function setupCockpitChart() {
+    try {
+      if (window.CockpitChart) {
+        window.CockpitChart.init({
+          apiFetch,
+          esc: _esc,
+          chipsHtml: _lvChipsHtml,
+          wsSend: (obj) => {
+            if (!wsConn || wsConn.readyState !== WebSocket.OPEN) return false;
+            wsConn.send(JSON.stringify(obj));
+            return true;
+          },
+        });
+      } else {
+        console.warn('[chart] chart module not loaded');
+      }
+      document.getElementById('chartCollapseBtn')?.addEventListener('click', () => {
+        const col = document.querySelector('.cmd-col-center');
+        const collapsed = !!(col && col.classList.contains('cc-chart-collapsed'));
+        _centerOverride.chart = !collapsed;
+        _updateCenterLayout();
+      });
+      document.getElementById('chainCollapseBtn')?.addEventListener('click', () => {
+        const col = document.querySelector('.cmd-col-center');
+        const collapsed = !!(col && col.classList.contains('cc-chain-collapsed'));
+        _centerOverride.chain = !collapsed;
+        _updateCenterLayout();
+      });
+      const detBtn = document.getElementById('chartDetailsBtn');
+      const det    = document.getElementById('chartDetails');
+      if (detBtn && det) {
+        let open = false;
+        try { open = localStorage.getItem(CHART_DETAILS_LS) === '1'; } catch (_) { /* storage blocked */ }
+        const apply = () => {
+          det.hidden = !open;
+          detBtn.setAttribute('aria-expanded', String(open));
+          detBtn.textContent = open ? 'Levels ▴' : 'Levels ▾';
+        };
+        apply();
+        detBtn.addEventListener('click', () => {
+          open = !open;
+          try { localStorage.setItem(CHART_DETAILS_LS, open ? '1' : '0'); } catch (_) { /* storage blocked */ }
+          apply();
+        });
+      }
+      _updateCenterLayout();
+    } catch (e) {
+      console.warn('[chart] setup failed:', e && e.message ? e.message : e);
+    }
+  }
+
   function setupCenterPanel() {
     const searchBtn   = document.getElementById('tickerSearchBtn');
     const searchInput = document.getElementById('tickerSearch');
@@ -1773,7 +1874,10 @@
     if (controls) controls.style.display = 'flex';
 
     loadChainExpirations(t, livePrice || trigger);
-    loadMtf(t);
+    // MTF row folded into the chart header's cloud chips (/api/levels) — /api/mtf no longer loaded here.
+    _centerOverride = { chart: null, chain: null };
+    if (window.CockpitChart) window.CockpitChart.setTicker(t);
+    _updateCenterLayout();
     loadAnalytics(t);
     if (drawerActive === 'news' && newsInnerTab === 'ticker') {
       loadTickerNewsIntoDrawer(t);
@@ -2924,6 +3028,7 @@
     chainArmedCloudLevels = null;
     matrixProjCache       = null;
     payoutCurveCache      = null;
+    _updateCenterLayout();
     const cockpit0 = document.getElementById('chainCockpit');
     if (cockpit0) cockpit0.innerHTML = '';
 
@@ -2973,6 +3078,7 @@
     chainArmedCloudLevels = null;
     matrixProjCache       = null;
     payoutCurveCache      = null;
+    _updateCenterLayout();
     const cockpit1 = document.getElementById('chainCockpit');
     if (cockpit1) cockpit1.innerHTML = '';
 
@@ -2993,6 +3099,7 @@
 
   function renderChain(strikes, bias, srCtx, opts = {}) {
     const chainBody = document.getElementById('chainBody');
+    if (window.CockpitChart) window.CockpitChart.setBreakeven(null);   // hovered row is gone
     if (!strikes.length) {
       chainBody.innerHTML = '<div class="dash-placeholder">No liquid strikes (market closed or try different expiry)</div>';
       return;
@@ -3126,6 +3233,13 @@
         row.classList.add('chain-selected');
         armContract(strikes[i], bias);
       });
+      // Hover → that strike's breakeven on the chart (calls strike + mid, puts strike − mid)
+      row.addEventListener('mouseenter', () => {
+        if (window.CockpitChart) window.CockpitChart.setBreakeven(_strikeBreakeven(strikes[i], bias));
+      });
+      row.addEventListener('mouseleave', () => {
+        if (window.CockpitChart) window.CockpitChart.setBreakeven(null);
+      });
     });
 
     // If preserveCockpit (expand from compact strip), mark the currently armed row
@@ -3215,6 +3329,7 @@
     if (window.SVGrid) window.SVGrid.closePanel();   // read-only grid panel (js/grid.js)
     _ocoButtonRefreshFn = null;
     armedContract = { ...strike, bias };
+    _updateCenterLayout();
     const _isCall = bias === 'bullish';
     chainArmedCloudLevels = (srLevelsCache?.cloud_levels || []).map(c => ({
       label: c.label,

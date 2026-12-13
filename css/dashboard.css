@@ -5873,3 +5873,111 @@ button.sigv-row:hover { background: var(--bg-elevated); }
 .lv-r-edge { fill: var(--text-muted); }
 .lv-r-lbl { fill: var(--text-muted); font-size: 7px; font-variant-numeric: tabular-nums; }
 .lv-r-fire { stroke: var(--gold); stroke-width: 1.25; stroke-dasharray: 3 2; }
+
+/* ════════════════════════════════════════════════════════════════
+   Cockpit chart panel (js/chart.js) — above the option chain.
+   .cmd-col-center[data-layout] is set by dashboard.js _updateCenterLayout():
+     browse   chart ~55 % of the column, chain takes the rest
+     selected chain expands (armed cockpit), chart ~35 %
+     position chart grows, chain collapses to its header row
+   .cc-chart-collapsed / .cc-chain-collapsed come from the panel toggles.
+   ════════════════════════════════════════════════════════════════ */
+.cmd-col-center { min-height: 0; }
+
+.cc-chart-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 55%;
+  min-height: 0;
+  overflow: hidden;
+  border-bottom: 1px solid var(--border);
+}
+.cmd-col-center[data-layout="selected"] .cc-chart-panel { flex-basis: 35%; }
+.cmd-col-center[data-layout="position"] .cc-chart-panel,
+.cmd-col-center.cc-chain-collapsed .cc-chart-panel { flex: 1 1 auto; }
+.cmd-col-center.cc-chart-collapsed .cc-chart-panel { flex: 0 0 auto; }
+.cmd-col-center.cc-chart-collapsed .cc-chart-body,
+.cmd-col-center.cc-chart-collapsed .cc-details,
+.cmd-col-center.cc-chart-collapsed .cc-analytics-inline { display: none; }
+
+.cmd-col-center.cc-chain-collapsed .dash-chain-panel { flex: 0 0 auto; min-height: 0; }
+.cmd-col-center.cc-chain-collapsed #chainBody,
+.cmd-col-center.cc-chain-collapsed #chainCockpit { display: none; }
+.cmd-col-center:not(.cc-chain-collapsed) .dash-chain-panel { min-height: 110px; }
+
+/* Header: timeframe chips · cloud status chips · overlay chips · toggles */
+.cc-chart-header {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-shrink: 0;
+  min-height: 28px;
+  padding: 0.18rem 0.5rem;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+}
+.cc-chip-group { display: inline-flex; gap: 2px; flex-shrink: 0; }
+.cc-chip {
+  font-family: inherit;
+  font-size: 0.6rem;
+  line-height: 1.4;
+  padding: 0.06rem 0.38rem;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cc-chip:hover:not(:disabled) { color: var(--text-secondary); border-color: var(--text-muted); }
+.cc-chip.active { color: var(--text-primary); background: var(--bg-elevated); border-color: var(--text-muted); }
+.cc-ov-512.active  { border-color: rgba(34, 197, 94, 0.6); }
+.cc-ov-3450.active { border-color: rgba(59, 130, 246, 0.6); }
+.cc-chip:disabled, .cc-chip.na { opacity: 0.35; cursor: default; }
+.cc-drawer-btn { flex-shrink: 0; }
+
+.cc-status { display: flex; align-items: center; gap: 0.3rem; flex: 1 1 auto; min-width: 0; overflow: hidden; }
+.cc-status-chips { min-width: 0; overflow: hidden; }
+.cc-status-chips .lv-chips { flex-wrap: nowrap; gap: 3px; margin: 0; }
+.cc-status-chips .lv-chip  { font-size: 0.56rem; padding: 0.04rem 0.3rem; }
+.cc-pm-chip { display: inline-flex; align-items: center; gap: 0.2rem; flex-shrink: 0; font-size: 0.56rem; color: var(--text-muted); }
+.cc-pm-chip .cmd-mtf-badge { font-size: 0.54rem; padding: 0.04rem 0.25rem; }
+
+.cc-collapse-btn {
+  flex-shrink: 0;
+  font-family: inherit;
+  font-size: 0.6rem;
+  line-height: 1.5;
+  padding: 0 0.35rem;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.cc-collapse-btn:hover { color: var(--text-secondary); border-color: var(--text-muted); }
+.dash-chain-panel .dash-panel-header .cc-collapse-btn { margin-left: 0.35rem; }
+
+/* Analytics strip folded into one slim row under the chart header */
+.cmd-analytics-strip.cc-analytics-inline { height: auto; min-height: 0; border-top: none; border-bottom: 1px solid var(--border); }
+.cc-analytics-inline .cmd-analytics-cell { flex-direction: row; align-items: baseline; gap: 0.35rem; padding: 0.1rem 0.45rem; min-width: 0; }
+.cc-analytics-inline .cmd-ac-label { font-size: 0.5rem; flex-shrink: 0; }
+.cc-analytics-inline .cmd-ac-value { font-size: 0.62rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ATR / structural levels drawer (Levels ▾) */
+.cc-details { flex-shrink: 0; max-height: 40%; overflow-y: auto; border-bottom: 1px solid var(--border); }
+.cc-details[hidden] { display: none; }
+.cc-details .dash-levels-panel { border-bottom: none; }
+
+.cc-chart-body { position: relative; flex: 1 1 auto; min-height: 0; }
+.cc-chart-canvas { position: absolute; inset: 0; }
+.cc-chart-msg {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  pointer-events: none;
+}
