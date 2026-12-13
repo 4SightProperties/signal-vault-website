@@ -5850,6 +5850,21 @@ button.sigv-row:hover { background: var(--bg-elevated); }
 .cc-saty-p { color: var(--danger); }
 .cc-saty-sep { color: var(--text-muted); }
 
+/* VIX readout (chart header, always on, display only) */
+.cc-vix { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.15rem 0.25rem; font-size: 0.6rem;
+          padding: 0.1rem 0.4rem; border-radius: 3px; border: 1px solid var(--border); background: var(--bg-elevated);
+          color: var(--text-secondary); white-space: nowrap; font-variant-numeric: tabular-nums; flex: 0 0 auto; }
+.cc-vix-lbl  { color: var(--text-muted); font-weight: 600; letter-spacing: 0.03em; }
+.cc-vix-last { color: var(--text-primary); font-weight: 600; }
+.cc-vix-up   { color: var(--danger); }
+.cc-vix-dn   { color: var(--accent); }
+.cc-vix-na, .cc-vix-sep { color: var(--text-muted); }
+.cc-vix-cl.lv-st-above  { color: var(--danger); }   /* VIX above its cloud = risk-off */
+.cc-vix-cl.lv-st-below  { color: var(--accent); }
+.cc-vix-cl.lv-st-inside { color: var(--warning); }
+.cc-vix-cl.lv-st-na     { color: var(--text-muted); }
+.cc-vix-cl.lv-stale, .cc-vix-lv.lv-stale { opacity: 0.5; }
+
 .lv-filters { display: flex; gap: 0.25rem; margin-bottom: 0.4rem; }
 
 .lv-body { display: flex; gap: 0.4rem; align-items: flex-start; }

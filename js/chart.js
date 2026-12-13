@@ -7,6 +7,7 @@
 //   GET /api/levels?ticker=                      level lines + cloud status chips
 //   Lower pane (LWC v5 pane 1, shares the time scale): Volume · RVOL · Cloud spread ·
 //   VIX (GET /api/bars?ticker=VIX&tf= + /api/levels?ticker=VIX), selection persisted.
+//   VIX header readout (always on, any ticker): /api/levels?ticker=VIX every 60 s.
 //   ws  {type:"subscribe_bars", ticker} → {type:"forming_bar", ticker, tf:"10m", bar}
 //
 // Live forming candle: stocks update from forming_bar pushes; VIX / tickers with no
@@ -641,25 +642,79 @@
     }
   }
 
-  async function _loadVix(forceLevels) {
+  async function _loadVix() {
     if (lower.mode !== 'vix' || !deps.apiFetch || !ticker) return;
     const seq = ++vixSeq, tok = viewToken, f = tf;
     try {
-      const reqs = [deps.apiFetch(`/api/bars?ticker=VIX&tf=${f}`)];
-      const needLv = forceLevels || !vixLevels || Date.now() - vixLevelsTs > LEVELS_TTL_MS - 2000;
-      if (needLv) reqs.push(deps.apiFetch('/api/levels?ticker=VIX'));
-      const [b, lv] = await Promise.all(reqs);
+      const b = await deps.apiFetch(`/api/bars?ticker=VIX&tf=${f}`);
       if (seq !== vixSeq || tok !== viewToken || f !== tf || lower.mode !== 'vix') return;   // superseded
       if (b && Array.isArray(b.bars)) vixPayload = b;
       else console.warn(TAG, 'unexpected VIX /api/bars payload');
-      if (needLv) {
-        if (lv && Array.isArray(lv.levels)) { vixLevels = lv; vixLevelsTs = Date.now(); }
-        else console.warn(TAG, 'unexpected VIX /api/levels payload');
-      }
       _renderLower();
     } catch (e) {
       console.warn(TAG, 'VIX lower pane load failed:', e.message || e);
     }
+  }
+
+  // VIX levels feed both the lower pane's level lines and the header readout. Not tied
+  // to the focused ticker, so it runs with no ticker selected too.
+  let vixLvInflight = false;
+  async function _loadVixLevels(force) {
+    if (!deps.apiFetch || document.hidden || vixLvInflight) return;
+    if (!force && vixLevels && Date.now() - vixLevelsTs < LEVELS_TTL_MS - 2000) return;
+    vixLvInflight = true;
+    try {
+      const lv = await deps.apiFetch('/api/levels?ticker=VIX');
+      if (lv && Array.isArray(lv.levels)) {
+        vixLevels = lv; vixLevelsTs = Date.now();
+        _renderVixReadout();
+        if (lowerRefs.vix) _drawVixLevels();
+      } else console.warn(TAG, 'unexpected VIX /api/levels payload');
+    } catch (e) {
+      console.warn(TAG, '/api/levels failed for VIX', e.message || e);
+    } finally {
+      vixLvInflight = false;
+    }
+  }
+
+  // "VIX 16.25 +1.9% · 10m ▲ 1h ◆ · ↑ 16.85 PDH +3.7% · ↓ 15.90 Saty P −2.2%"
+  // Change % is vs the prior close, recovered as the midpoint of ±1 ATR (prior close ± ATR).
+  function _renderVixReadout() {
+    const el = _el('chartVixReadout');
+    if (!el) return;
+    const d = vixLevels;
+    const last = d ? _num(d.price) : null;
+    if (!d || last == null || last <= 0) { el.innerHTML = '<span class="cc-vix-lbl">VIX</span> <span class="cc-vix-na">—</span>'; return; }
+    const by = {};
+    for (const l of d.levels) if (l && typeof l === 'object') by[l.id] = l;
+    const u1 = by.atr_upper_1 && _num(by.atr_upper_1.price), l1 = by.atr_lower_1 && _num(by.atr_lower_1.price);
+    const pc = u1 != null && l1 != null ? (u1 + l1) / 2 : null;
+    const sgn = v => (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(1) + '%';
+    let h = `<span class="cc-vix-lbl">VIX</span> <span class="cc-vix-last">${last.toFixed(2)}</span>`;
+    if (pc != null && pc > 0) {
+      const ch = (last - pc) / pc * 100;
+      // VIX up = risk-off: colour by what it means for longs (up = red)
+      h += ` <span class="${ch >= 0 ? 'cc-vix-up' : 'cc-vix-dn'}" title="vs prior close ${pc.toFixed(2)}">${sgn(ch)}</span>`;
+    }
+    const cloud = (id, lbl) => {
+      const l = by[id], st = l && CHIP_STATE[l.state] ? l.state : null;
+      return `<span class="cc-vix-cl lv-st-${st || 'na'}${l && l.stale ? ' lv-stale' : ''}" ` +
+        `title="VIX vs ${lbl} 5/12 cloud: ${st ? CHIP_STATE[st][1] : 'no data'}${l && l.stale ? ' (stale)' : ''}">${lbl} ${st ? CHIP_STATE[st][0] : '–'}</span>`;
+    };
+    h += ' <span class="cc-vix-sep">·</span> ' + cloud('cloud_10m_5_12', '10m') + ' ' + cloud('cloud_1h_5_12', '1h');
+    const pts = d.levels.filter(l => l && LINE_KINDS.includes(l.kind) && _num(l.price) != null)
+      .map(l => ({ p: _num(l.price), id: String(l.id || ''), label: String(l.label || ''), stale: !!l.stale }));
+    const above = pts.filter(x => x.p > last).sort((a, b) => a.p - b.p)[0];
+    const below = pts.filter(x => x.p < last).sort((a, b) => b.p - a.p)[0];
+    const lvl = (x, arrow) => {
+      const name = SHORT_LABELS[x.id] || x.label.slice(0, 14);
+      return `<span class="cc-vix-lv${x.stale ? ' lv-stale' : ''}" title="${_esc(x.label)}${x.stale ? ' (stale)' : ''}">` +
+        `${arrow} ${x.p.toFixed(2)} ${_esc(name)} ${sgn((x.p - last) / last * 100)}</span>`;
+    };
+    if (above || below) {
+      h += ' <span class="cc-vix-sep">·</span> ' + [above && lvl(above, '↑'), below && lvl(below, '↓')].filter(Boolean).join(' ');
+    }
+    el.innerHTML = h;
   }
 
   function _msg(text, loading) {
@@ -1023,7 +1078,7 @@
       if (liveForming && data.forming && liveForming.t < data.forming.t) liveForming = null;
       if (liveForming && !data.forming && data.bars.length && liveForming.t <= data.bars[data.bars.length - 1].t) liveForming = null;
       _render(keepRange);
-      _loadVix(false);
+      _loadVix();
     } catch (e) {
       console.warn(TAG, '/api/bars failed for', t, f, e.message || e);
       if (tok === viewToken && seq === loadSeq && !payload) _msg('Bars unavailable');
@@ -1060,6 +1115,7 @@
   }
 
   function _pollTick() {
+    _loadVixLevels(false);
     if (!ticker || document.hidden) return;
     const now = Date.now();
     const noStream = _isVix(ticker) || streamFlag === false || subscribed !== ticker ||
@@ -1170,7 +1226,7 @@
       if (!chart) return;
       _buildLower();
       _renderLower();
-      if (lower.mode === 'vix') _loadVix(false);
+      if (lower.mode === 'vix') _loadVix();
     }, 'lower pane'));
   }
 
@@ -1182,8 +1238,12 @@
       _syncControls();
       if (!pollTimer) pollTimer = setInterval(_safe(_pollTick, 'poll'), POLL_MS);
       document.addEventListener('visibilitychange', _safe(() => {
-        if (!document.hidden && ticker) { _loadBars(true); _loadLevels(false); }
+        if (document.hidden) return;
+        _loadVixLevels(false);
+        if (ticker) { _loadBars(true); _loadLevels(false); }
       }, 'visibility'));
+      _renderVixReadout();
+      _loadVixLevels(true);
     }, 'init'),
 
     setTicker: _safe(function (t) {
