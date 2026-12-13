@@ -83,7 +83,10 @@
   let ticker = null, tf = '10m';
   let payload = null;          // last /api/bars for (ticker, tf)
   let levelsData = null, levelsTs = 0, levelsFor = null;
-  let loadSeq = 0;             // drops stale responses after a ticker / tf change
+  let loadSeq = 0;             // bumps on every /api/bars request — only the newest one renders
+  let viewToken = 0;           // bumps on every ticker / tf change — responses for an older view are dropped
+  let tickerToken = 0;         // bumps on every ticker change — guards /api/levels (tf-independent)
+  let viewFresh = true;        // next render of this view: re-enable autoscale, fit, jump to latest bar
   let subscribed = null;       // ticker subscribed over ws
   let streamFlag = null;       // bars_subscribed.stream for `subscribed`
   let lastFormingMsg = 0;
@@ -261,6 +264,9 @@
     detached() { this._p = null; }
     updateAllViews() {}
     requestUpdate() { if (this._p) this._p.requestUpdate(); }
+    // Zones / tags / breaks never stretch the price scale — autoscale follows the bars only.
+    autoscaleInfo() { return null; }
+    clear() { this.breaks = []; this.pre = []; this.zones = []; this.tags = []; this.requestUpdate(); }
     paneViews() {
       const self = this;
       return [
@@ -380,6 +386,9 @@
                    rightOffset: 4, tickMarkFormatter: _tickFormatter },
       localization: { timeFormatter: _timeFormatter },
       crosshair: { mode: LWC.CrosshairMode ? LWC.CrosshairMode.Normal : 0 },
+      // double-click the price axis → back to auto-scale after a manual drag (time axis: reset zoom)
+      handleScale: { axisPressedMouseMove: { price: true, time: true },
+                     axisDoubleClickReset: { price: true, time: true } },
     });
     // bands first so candles draw on top
     const quiet = { lastValueVisible: false, priceLineVisible: false };
@@ -404,11 +413,35 @@
     return true;
   }
 
-  function _msg(text) {
+  function _msg(text, loading) {
     const m = _el('chartMsg');
     if (!m) return;
     m.textContent = text || '';
+    m.classList.toggle('loading', !!(text && loading));
     m.style.display = text ? '' : 'none';
+  }
+
+  // Synchronous full wipe before a ticker / tf change fetches: every series, band, stepped
+  // MTF, price line, BE line and background primitive, so nothing of the old view (or its
+  // price range) survives into the new one. Invalidates in-flight /api/bars responses.
+  function _resetView() {
+    viewToken++;
+    loadSeq++;
+    viewFresh = true;
+    payload = null;
+    liveForming = null;
+    if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+    if (refetchDebounce) { clearTimeout(refetchDebounce); refetchDebounce = null; }
+    if (!chart) return;
+    candles.setData([]);
+    volume.setData([]);
+    for (const k of Object.keys(bands)) bands[k].setData([]);
+    for (const pl of levelLines) { try { candles.removePriceLine(pl); } catch (_) { /* already gone */ } }
+    levelLines = [];
+    if (breakevenLine) { try { candles.removePriceLine(breakevenLine); } catch (_) { /* gone */ } breakevenLine = null; }
+    breakevenPrice = null;
+    bg.clear();
+    candles.priceScale().applyOptions({ autoScale: true });
   }
 
   // ── rendering ────────────────────────────────────────────────────────────────
@@ -488,7 +521,16 @@
     _drawLevels();
     bg.requestUpdate();
 
-    if (prevRange && prevLen) {
+    if (viewFresh) {
+      // new ticker / tf: forget any manual price-axis drag, fit, then park on the latest bar
+      viewFresh = false;
+      chart.priceScale('right').applyOptions({ autoScale: true });
+      ts.fitContent();
+      const n = all.length;
+      const span = tf === '10m' ? 140 : tf === '1h' ? 120 : 160;
+      if (n > span) ts.setVisibleLogicalRange({ from: n - span, to: n + 3 });
+      ts.scrollToRealTime();
+    } else if (prevRange && prevLen) {
       const atRight = prevRange.to >= prevLen - 2;
       const shift = atRight ? all.length - prevLen : 0;
       ts.setVisibleLogicalRange({ from: prevRange.from + shift, to: prevRange.to + shift });
@@ -658,11 +700,12 @@
   async function _loadBars(keepRange) {
     if (!ticker || !deps.apiFetch) return;
     const seq = ++loadSeq;
+    const tok = viewToken;
     const t = ticker, f = tf;
     const ext = overlays.ext && f === '10m' && !_isVix(t) ? '&ext=1' : '';
     try {
       const data = await deps.apiFetch(`/api/bars?ticker=${encodeURIComponent(t)}&tf=${f}${ext}`);
-      if (seq !== loadSeq || t !== ticker || f !== tf) return;
+      if (tok !== viewToken || seq !== loadSeq || t !== ticker || f !== tf) return;   // superseded
       if (!data || !Array.isArray(data.bars)) {
         console.warn(TAG, 'unexpected /api/bars payload for', t, f);
         if (!payload) _msg('Bars unavailable');
@@ -674,19 +717,19 @@
       _render(keepRange);
     } catch (e) {
       console.warn(TAG, '/api/bars failed for', t, f, e.message || e);
-      if (seq === loadSeq && !payload) _msg('Bars unavailable');
+      if (tok === viewToken && seq === loadSeq && !payload) _msg('Bars unavailable');
     } finally {
-      if (seq === loadSeq) _scheduleClose();
+      if (tok === viewToken && seq === loadSeq) _scheduleClose();
     }
   }
 
   async function _loadLevels(force) {
     if (!ticker || !deps.apiFetch || document.hidden) return;
     if (!force && levelsFor === ticker && Date.now() - levelsTs < LEVELS_TTL_MS - 2000) return;
-    const t = ticker;
+    const t = ticker, tok = tickerToken;
     try {
       const d = await deps.apiFetch('/api/levels?ticker=' + encodeURIComponent(t));
-      if (t !== ticker) return;
+      if (tok !== tickerToken || t !== ticker) return;                            // superseded
       if (!d || !Array.isArray(d.levels)) { console.warn(TAG, 'unexpected /api/levels payload for', t); return; }
       levelsData = d; levelsFor = t; levelsTs = Date.now();
       _drawLevels();
@@ -773,10 +816,9 @@
       const b = e.target.closest('[data-tf]');
       if (!b || !TFS.includes(b.dataset.tf) || b.dataset.tf === tf) return;
       tf = b.dataset.tf;
-      payload = null;
+      _resetView();
       _syncControls();
-      if (candles) { candles.setData([]); volume.setData([]); }
-      _msg(ticker ? 'Loading…' : '');
+      _msg(ticker ? `Loading ${ticker} ${b.textContent.trim()}…` : '', true);
       _loadBars(false);
     }, 'tf change'));
     const ovWrap = _el('chartOverlayChips');
@@ -808,18 +850,15 @@
       const next = t ? String(t).toUpperCase() : null;
       if (next === ticker) return;
       ticker = next;
-      payload = null; liveForming = null; levelsData = null; levelsFor = null;
+      tickerToken++;
+      levelsData = null; levelsFor = null;
       lastFormingMsg = 0;
-      api.setBreakeven(null);
-      if (_ensureChart()) {
-        candles.setData([]); volume.setData([]);
-        for (const k of Object.keys(bands)) bands[k].setData([]);
-        _drawLevels();
-      }
+      _ensureChart();
+      _resetView();
       _renderStatus();
       _notifyLevels();
       _syncControls();
-      _msg(ticker ? 'Loading…' : 'Select a ticker');
+      if (ticker) _msg(`Loading ${ticker}…`, true); else _msg('Select a ticker');
       _subscribe();
       if (ticker) { _loadBars(false); _loadLevels(true); }
     }, 'setTicker'),

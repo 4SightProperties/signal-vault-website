@@ -6008,3 +6008,6 @@ button.sigv-row:hover { background: var(--bg-elevated); }
 .gex-ac-flip.na { color: var(--text-muted); font-weight: 400; }
 .gex-ac-flip.stale { color: var(--text-muted); }
 .gex-ac-stale { font-weight: 400; font-style: italic; }
+
+/* Light loading veil while a ticker / timeframe switch fetches (chart is already cleared) */
+.cc-chart-msg.loading { background: rgba(11,14,20,0.35); color: var(--text-secondary, #b8bfcc); letter-spacing: 0.02em; }
