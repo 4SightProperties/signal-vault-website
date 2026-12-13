@@ -1172,6 +1172,12 @@ body { overflow: hidden; height: 100vh; height: 100dvh; display: flex; flex-dire
 .chain-at-clear { background: none; border: 0; padding: 0 0 0 0.15rem; color: var(--text-muted); cursor: pointer; font-size: 0.65rem; }
 .chain-at-clear:hover { color: var(--text-primary); }
 .cc-chip.cc-at-chip { color: #c4b5fd; border-color: rgba(168, 85, 247, 0.45); }
+.cc-chip.cc-popout-btn { padding-left: 0.4rem; padding-right: 0.4rem; }
+
+/* chart.html — the chart panel fills the window */
+body.cc-popout { background: var(--bg-primary, #0b0e14); }
+body.cc-popout .cc-chart-panel { flex: 1 1 auto; border-bottom: 0; }
+.cc-pop-ticker { font-weight: 700; font-size: 0.8rem; color: var(--text-primary); margin-right: 0.35rem; letter-spacing: 0.02em; }
 .chain-tp1.tp1-green { color: var(--accent); }       /* SR not the binding constraint */
 .chain-tp1.tp1-amber { color: var(--warning); }      /* would hit resistance before typical move */
 

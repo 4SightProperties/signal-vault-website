@@ -144,6 +144,17 @@
   let chainAtPrice         = null;  // chart "@ price" (click on chart) → /api/chain at_price column
   let chainLastParams      = null;  // {ticker, expiry, bias, price} of the chain on screen
   let chainAtSeq           = 0;     // newest @-column refetch wins
+
+  // Pop-out chart (chart.html) bus: the cockpit announces its focused ticker and relays
+  // its websocket's forming-bar messages, so the pop-out needs no socket of its own.
+  const CHART_BUS = 'sv.chart.bus.v1';
+  let chartBus = null;
+  try { if ('BroadcastChannel' in window) chartBus = new BroadcastChannel(CHART_BUS); }
+  catch (e) { console.warn('[chart] pop-out channel unavailable:', e && e.message ? e.message : e); }
+  function _busPost(msg) {
+    if (!chartBus) return;
+    try { chartBus.postMessage(msg); } catch (e) { console.warn('[chart] pop-out post failed:', e && e.message ? e.message : e); }
+  }
   let cockpitEntryMode     = 'auto';   // entry price mode: 'auto' | 'take_ask' | 'your_price'
   let cockpitExitLayer     = 'default'; // exit layer: 'default' | 'tight_trail' | 'cloud_break' | 'oco_bracket'
   let _tif                 = 'day';     // TIF for order open: 'day' | 'gtc'; reset on re-arm
@@ -516,6 +527,7 @@
         renderPositions(msg.data || []);
       } else if (msg.type === 'forming_bar' || msg.type === 'bars_subscribed' || msg.type === 'error') {
         if (window.CockpitChart) window.CockpitChart.onWsMessage(msg);
+        if (msg.type !== 'error') _busPost({ type: 'ws', msg });
       }
       // ping — no action needed (WS heartbeat only)
     };
@@ -1752,6 +1764,18 @@
         _centerOverride.chain = !collapsed;
         _updateCenterLayout();
       });
+      document.getElementById('chartPopoutBtn')?.addEventListener('click', () => {
+        const url = 'chart.html' + (focusedTicker ? '?t=' + encodeURIComponent(focusedTicker) : '');
+        const w = window.open(url, 'svChartPopout', 'popup=yes,width=1200,height=760');
+        if (w) { try { w.focus(); } catch (_) { /* cross-window focus can be refused */ } }
+        else console.warn('[chart] pop-out blocked by the browser');
+      });
+      if (chartBus) {
+        chartBus.onmessage = (ev) => {
+          const m = ev && ev.data;
+          if (m && m.type === 'hello') _busPost({ type: 'focus', ticker: focusedTicker });
+        };
+      }
       const detBtn = document.getElementById('chartDetailsBtn');
       const det    = document.getElementById('chartDetails');
       if (detBtn && det) {
@@ -1885,6 +1909,7 @@
     // MTF row folded into the chart header's cloud chips (/api/levels) — /api/mtf no longer loaded here.
     _centerOverride = { chart: null, chain: null };
     if (window.CockpitChart) window.CockpitChart.setTicker(t);
+    _busPost({ type: 'focus', ticker: t });
     _updateCenterLayout();
     loadAnalytics(t);
     if (drawerActive === 'news' && newsInnerTab === 'ticker') {

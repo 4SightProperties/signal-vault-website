@@ -8,6 +8,8 @@
 //   Lower pane (LWC v5 pane 1, shares the time scale): Volume · RVOL · Cloud spread ·
 //   VIX (GET /api/bars?ticker=VIX&tf= + /api/levels?ticker=VIX), selection persisted.
 //   VIX header readout (always on, any ticker): /api/levels?ticker=VIX every 60 s.
+//   Pop-out (chart.html): same module; prefs are shared through localStorage, and a
+//   change made in either window is applied live in the other via the storage event.
 //   @ price: click the main pane → purple dotted "@ price" line + deps.onAtPrice(price);
 //   cleared by the header chip, setAtPrice(null) or a ticker change.
 //   ws  {type:"subscribe_bars", ticker} → {type:"forming_bar", ticker, tf:"10m", bar}
@@ -1274,6 +1276,24 @@
     }, 'lower pane'));
   }
 
+  // Another window (cockpit ↔ pop-out) changed a saved pref: apply it here.
+  function _onPrefsChanged(ev) {
+    if (!ev || (ev.key !== LS_KEY && ev.key !== LOWER_LS)) return;
+    if (ev.key === LS_KEY) {
+      const extBefore = overlays.ext;
+      overlays = _loadOverlays();
+      _syncControls();
+      if (overlays.ext !== extBefore) _loadBars(true); else _render(true);
+    } else {
+      lower = _loadLower();
+      _syncControls();
+      if (!chart) return;
+      _buildLower();
+      _renderLower();
+      if (lower.mode === 'vix') _loadVix();
+    }
+  }
+
   // ── public API ──────────────────────────────────────────────────────────────
   const api = {
     init: _safe(function (d) {
@@ -1290,6 +1310,7 @@
       }, 'visibility'));
       _renderVixReadout();
       _loadVixLevels(true);
+      window.addEventListener('storage', _safe(_onPrefsChanged, 'prefs sync'));
     }, 'init'),
 
     setTicker: _safe(function (t) {

@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#0b0e14">
+  <title>Chart — Signal Vault</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/dashboard.css?v=20261213e">
+</head>
+<body class="cc-popout">
+  <!-- Pop-out chart: the cockpit chart alone. Follows the cockpit's focused ticker over a
+       BroadcastChannel; overlay / lower-pane / level prefs are shared via localStorage. -->
+  <section class="cc-chart-panel" id="chartPanel">
+      <div class="cc-chart-header">
+        <span class="cc-pop-ticker" id="popTicker">—</span>
+        <div class="cc-chip-group" id="chartTfChips" role="group" aria-label="Timeframe">
+          <button type="button" class="cc-chip" data-tf="10m">10m</button>
+          <button type="button" class="cc-chip" data-tf="1h">1h</button>
+          <button type="button" class="cc-chip" data-tf="1d">Daily</button>
+        </div>
+        <div class="cc-vix" id="chartVixReadout" aria-label="VIX readout (display only)"></div>
+        <div class="cc-status" id="chartStatus">
+          <div class="cc-status-chips" id="chartStatusChips"></div>
+        </div>
+        <div class="cc-chip-group" id="chartOverlayChips" role="group" aria-label="Overlays">
+          <button type="button" class="cc-chip cc-ov" data-ov="c8_9">8/9</button>
+          <button type="button" class="cc-chip cc-ov cc-ov-512" data-ov="c5_12">5/12</button>
+          <button type="button" class="cc-chip cc-ov cc-ov-3450" data-ov="c34_50">34/50</button>
+          <button type="button" class="cc-chip cc-ov" data-ov="mtf" title="Stepped 1h 5/12 + 34/50 clouds (10m only)">1h</button>
+          <button type="button" class="cc-chip cc-ov" data-ov="levels">Lvls</button>
+          <button type="button" class="cc-chip cc-ov" data-ov="ext" title="Premarket bars (10m, stocks)">Ext</button>
+          <button type="button" class="cc-chip cc-ov" data-ov="atrz" title="Saty ATR zones: prior close ±0.75 ATR (yellow) / ±1 ATR (red) — strip on the price axis, shading across today's session">ATR zones</button>
+        </div>
+        <div class="cc-chip-group" id="chartLowerChips" role="group" aria-label="Lower pane">
+          <button type="button" class="cc-chip cc-ov" data-lower="vol" title="Lower pane: volume">Volume</button>
+          <button type="button" class="cc-chip cc-ov" data-lower="rvol" title="Lower pane: relative volume vs the previous 20 bars">RVOL</button>
+          <button type="button" class="cc-chip cc-ov" data-lower="spread" title="Lower pane: 5 EMA − 12 EMA">Cloud spread</button>
+          <button type="button" class="cc-chip cc-ov" data-lower="vix" title="Lower pane: VIX candles, 5/12 band, key levels">VIX</button>
+          <button type="button" class="cc-chip cc-ov" data-lower-inv hidden title="Invert VIX so a falling VIX plots up">Inverted</button>
+        </div>
+        <button type="button" class="cc-chip cc-at-chip" id="chartAtChip" hidden
+                title="Clear the @ price (click the chart to set it)"></button>
+      </div>
+      <div class="cc-legend" id="chartLegend" aria-label="Chart legend"></div>
+      <div class="cc-chart-body">
+        <div id="cockpitChart" class="cc-chart-canvas"></div>
+        <div class="cc-chart-msg" id="chartMsg">Waiting for the cockpit…</div>
+      </div>
+  </section>
+
+<script src="js/config.js"></script>
+<script src="js/discord-auth.js"></script>
+<!-- TradingView Lightweight Charts — version pinned; attribution logo stays on (license) -->
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.4.0/dist/lightweight-charts.standalone.production.js"></script>
+<script src="js/chart.js?v=20261213e"></script>
+<script src="js/chart-popout.js?v=20261213e"></script>
+</body>
+</html>
