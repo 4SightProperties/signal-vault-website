@@ -7,7 +7,7 @@
   <title>Signal Vault — Command Center</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="stylesheet" href="css/style.css">
-  <link rel="stylesheet" href="css/dashboard.css?v=20261213g">
+  <link rel="stylesheet" href="css/dashboard.css?v=20261214a">
 </head>
 <body>
 
@@ -210,14 +210,6 @@
           <span class="cc-pm-chip" title="Premarket range break"><span class="cc-pm-lbl">PM</span>
             <span class="cmd-mtf-badge blocked" id="mtfBadgePm">—</span></span>
         </div>
-        <div class="cc-chip-group" id="chartOverlayChips" role="group" aria-label="Overlays">
-          <button type="button" class="cc-chip cc-ov" data-ov="c8_9">8/9</button>
-          <button type="button" class="cc-chip cc-ov cc-ov-512" data-ov="c5_12">5/12</button>
-          <button type="button" class="cc-chip cc-ov cc-ov-3450" data-ov="c34_50">34/50</button>
-          <button type="button" class="cc-chip cc-ov" data-ov="mtf" title="Stepped 1h 5/12 + 34/50 clouds (10m only)">1h</button>
-          <button type="button" class="cc-chip cc-ov" data-ov="ext" title="Premarket bars (10m, stocks)">Ext</button>
-          <button type="button" class="cc-chip cc-ov" data-ov="atrz" title="Saty ATR zones: prior close ±0.75 ATR (yellow) / ±1 ATR (red) — strip on the price axis, shading across today's session">ATR zones</button>
-        </div>
         <div class="cc-chip-group" id="chartLowerChips" role="group" aria-label="Lower pane">
           <button type="button" class="cc-chip cc-ov" data-lower="vol" title="Lower pane: volume">Volume</button>
           <button type="button" class="cc-chip cc-ov" data-lower="rvol" title="Lower pane: relative volume vs the previous 20 bars">RVOL</button>
@@ -227,6 +219,13 @@
         </div>
         <button type="button" class="cc-chip cc-at-chip" id="chartAtChip" hidden
                 title="Clear the @ price (click the chart to set it)"></button>
+        <div class="cc-lv-pop-wrap">
+          <button type="button" class="cc-chip cc-drawer-btn" id="chartLayersBtn" aria-expanded="false"
+                  aria-controls="chartLayersPop" title="Clouds, 1h clouds, premarket bars, ATR zones">Layers ▾</button>
+          <div class="cc-lv-pop" id="chartLayersPop" hidden role="dialog" aria-label="Chart layers">
+            <div id="chartLayersList"></div>
+          </div>
+        </div>
         <div class="cc-lv-pop-wrap">
           <button type="button" class="cc-chip cc-drawer-btn" id="chartLevelsBtn" aria-expanded="false"
                   aria-controls="chartLevelsPop" title="Which levels the chart draws">Levels ▾</button>
@@ -242,7 +241,6 @@
         <button type="button" class="cc-collapse-btn" id="chartCollapseBtn" aria-expanded="true"
                 title="Collapse chart">▾</button>
       </div>
-      <div class="cc-legend" id="chartLegend" aria-label="Chart legend"></div>
       <!-- Analytics strip — wired to /api/analytics on ticker focus (inline in chart header) -->
       <div class="cmd-analytics-strip cc-analytics-inline">
         <div class="cmd-analytics-cell" id="acCellIvRank">
@@ -599,7 +597,7 @@
 <script src="js/grid.js?v=20261112b"></script>
 <!-- TradingView Lightweight Charts — version pinned; attribution logo stays on (license) -->
 <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.4.0/dist/lightweight-charts.standalone.production.js"></script>
-<script src="js/chart.js?v=20261213g"></script>
-<script src="js/dashboard.js?v=20261213g"></script>
+<script src="js/chart.js?v=20261214a"></script>
+<script src="js/dashboard.js?v=20261214a"></script>
 </body>
 </html>

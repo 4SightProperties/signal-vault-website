@@ -11,9 +11,11 @@
 //   VIX header readout (always on, any ticker): /api/levels?ticker=VIX every 60 s.
 //   Pop-out (chart.html): same module; prefs are shared through localStorage, and a
 //   change made in either window is applied live in the other via the storage event.
-//   Levels popover ("Levels ▾"): one checkbox per level kind + "Labels: nearest 6 / all /
-//   none", persisted (sv.chart.levels.v1). A hidden kind draws nothing — no line, no tag,
-//   no legend entry (price lines and the zone primitive never drive autoscale anyway).
+//   Levels popover ("Levels ▾"): one checkbox per level kind + "Labels: nearest 4 / all /
+//   none", persisted (sv.chart.levels.v1). A hidden kind draws nothing — no line, no tag
+//   (price lines and the zone primitive never drive autoscale anyway).
+//   Layers popover ("Layers ▾"): cloud / 1h / premarket / ATR-zone toggles (sv.chart.overlays.v1).
+//   No legend row: the two popovers carry the swatches.
 //   @ price: click the main pane → purple dotted "@ price" line + deps.onAtPrice(price);
 //   cleared by the header chip, setAtPrice(null) or a ticker change.
 //   ws  {type:"subscribe_bars", ticker} → {type:"forming_bar", ticker, tf:"10m", bar}
@@ -41,7 +43,7 @@
   const STREAM_QUIET_MS = 90_000;        // no forming_bar for this long in session → poll
   const LEVELS_TTL_MS  = 60_000;
   const MERGE_PCT      = 0.12;           // merge level lines within 0.12 % of price
-  const LABELED_EACH   = 3;              // label 3 nearest above + 3 nearest below
+  const LABELED_EACH   = 2;              // label 2 nearest above + 2 nearest below
   const LS_KEY         = 'sv.chart.overlays.v1';
   // (the old `levels` master switch is gone — the Levels popover owns level visibility;
   //  a saved `levels:false` from before is ignored so nobody is stuck with no levels)
@@ -59,35 +61,50 @@
     { key: 'gex',    label: 'GEX walls / flip (positioning)', kind: 'gex' },
     { key: 'sr',     label: 'S/R pivot zones',                kind: 'sr_zone' },
   ];
-  const LABEL_MODES = { near6: 'nearest 6', all: 'all', none: 'none' };
+  const LABEL_MODES = { near4: 'nearest 4', all: 'all', none: 'none' };
   const DEFAULT_LV = {
     on: { saty: true, atr1: true, atr075: false, pd: true, pm: true, vwap: true, gex: false, sr: false },
-    labels: 'near6',
+    labels: 'near4',
   };
+  // Layers popover rows (keys are DEFAULT_OVERLAYS keys); swatches come from STYLE.
+  const LAYER_DEFS = [
+    { key: 'c5_12',  label: '5/12 cloud',            sw: () => STYLE.clouds['5_12'].sw },
+    { key: 'c34_50', label: '34/50 cloud',           sw: () => STYLE.clouds['34_50'].sw },
+    { key: 'c8_9',   label: '8/9 cloud',             sw: () => STYLE.clouds['8_9'].sw },
+    { key: 'mtf',    label: '1h clouds (10m only)',  sw: () => [STYLE.mtf['5_12'].sw[1], STYLE.mtf['34_50'].sw[0]] },
+    { key: 'ext',    label: 'Premarket bars (10m)',  sw: () => ['rgba(148,163,184,0.45)', 'rgba(148,163,184,0.45)'] },
+    { key: 'atrz',   label: 'ATR zones',             sw: () => [STYLE.atrZones.warn, STYLE.atrZones.hot] },
+  ];
   const LOWER_LS       = 'sv.chart.lower.v1';
   const LOWER_MODES    = ['vol', 'rvol', 'spread', 'vix'];
   const DEFAULT_LOWER  = { mode: 'vol', vixInv: false };
   const RVOL_N         = 20;             // RVOL = bar volume / mean of the previous 20 bars
   const RVOL_MIN_N     = 5;              // fewer prior bars than this → no RVOL value
+  const RVOL_CAP       = 4;              // RVOL scale tops out at 4× (taller bars clip; axis label still reads true)
   const VIX_LEVEL_IDS  = ['saty_call', 'saty_put', 'atr_upper_1', 'atr_lower_1', 'pd_high', 'pd_low'];
 
   // ── STYLE — every overlay colour / alpha / dash in one place ─────────────────
-  // Strongest → weakest: 10m 5/12 fill, 8/9 fill, 34/50 fill, 1h outlines, S/R zones.
+  // Palette "E" (matches the TradingView layout). Strongest → weakest: 10m 5/12 fill,
+  // 8/9, 34/50 (blue up / amber down), 1h stepped bands (behind the 10m clouds), S/R zones.
+  // `sw` = solid swatch colours for the Layers popover.
   const STYLE = {
-    clouds: {                                   // 10m filled bands (fast EMA vs slow EMA)
-      '5_12':  { up: 'rgba(34,197,94,0.28)',  down: 'rgba(239,68,68,0.28)',
-                 upEdge: 'rgba(34,197,94,0.95)', downEdge: 'rgba(239,68,68,0.95)', edgeWidth: 1 },
-      '8_9':   { up: 'rgba(45,212,191,0.22)', down: 'rgba(244,114,182,0.22)',
-                 upEdge: 'rgba(45,212,191,0.75)', downEdge: 'rgba(244,114,182,0.75)', edgeWidth: 1 },
-      '34_50': { up: 'rgba(59,130,246,0.16)', down: 'rgba(249,115,22,0.16)',
-                 upEdge: 'rgba(59,130,246,0.55)', downEdge: 'rgba(249,115,22,0.55)', edgeWidth: 1 },
+    clouds: {                                   // 10m filled bands (fast EMA vs slow EMA), no edges
+      '5_12':  { up: 'rgba(34,197,94,0.32)',  down: 'rgba(239,68,68,0.32)', edgeWidth: 0,
+                 sw: ['#22c55e', '#ef4444'] },
+      '8_9':   { up: 'rgba(45,212,191,0.22)', down: 'rgba(244,114,182,0.22)', edgeWidth: 0,
+                 sw: ['#2dd4bf', '#f472b6'] },
+      '34_50': { up: 'rgba(59,130,246,0.16)', down: 'rgba(245,176,65,0.18)', edgeWidth: 0,
+                 sw: ['#3b82f6', '#f5b041'] },
       provisionalAlpha: 0.55,                   // forming-bar cloud segment
-      provisionalDash: [3, 3],
     },
-    mtf: {                                      // stepped 1h clouds on 10m — outline only, no fill
-      '5_12':  { color: '#a855f7', width: 1.5, dash: [] },      // purple, solid
-      '34_50': { color: '#8b5cf6', width: 1.5, dash: [6, 4] },  // violet, dashed
-      formingDash: [1.5, 3],                    // forming-hour step: dotted
+    mtf: {                                      // stepped 1h clouds on 10m: faint fill + 1px edges
+      '5_12':  { up: 'rgba(34,197,94,0.13)', down: 'rgba(239,68,68,0.13)',
+                 upEdge: 'rgba(74,222,128,0.70)', downEdge: 'rgba(248,113,113,0.70)',
+                 sw: ['#4ade80', '#f87171'] },
+      '34_50': { up: 'rgba(167,139,250,0.16)', down: 'rgba(167,139,250,0.16)',
+                 upEdge: 'rgba(167,139,250,0.65)', downEdge: 'rgba(167,139,250,0.65)',
+                 sw: ['#a78bfa', '#a78bfa'] },
+      formingDash: [1.5, 3],                    // forming-hour step: dotted edges, no fill
     },
     zones: { fill: 'rgba(220,80,80,0.05)', border: 'rgba(220,80,80,0.55)',
              staleFill: 'rgba(120,120,130,0.04)', staleBorder: 'rgba(120,120,130,0.40)' },
@@ -119,12 +136,11 @@
     saty_call: 'Saty C', saty_put: 'Saty P', atr_upper_1: '+1 ATR', atr_lower_1: '−1 ATR',
     zone_upper_075: '+.75 ATR', zone_lower_075: '−.75 ATR', pd_high: 'PDH', pd_low: 'PDL',
     pm_high: 'PMH', pm_low: 'PML', vwap: 'VWAP',
-    gex_call_wall: 'Call wall · positioning', gex_put_wall: 'Put wall · positioning',
-    gex_gamma_flip: 'γ flip · positioning', gex_gamma_magnet: 'γ magnet · positioning',
+    gex_call_wall: 'CW', gex_put_wall: 'PW', gex_gamma_flip: 'γ flip', gex_gamma_magnet: 'γ mag',
   };
-  const CLOUD_CHIPS = [['cloud_10m_5_12', '10m 5/12'], ['cloud_10m_34_50', '10m 34/50'],
-                       ['cloud_1h_5_12', '1h 5/12'], ['cloud_1h_34_50', '1h 34/50'],
-                       ['cloud_1d_5_12', '1d 5/12']];
+  const RIP_CELLS = [['cloud_10m_5_12', '5/12'], ['cloud_10m_34_50', '34/50']];        // 10m, as cells
+  const RIP_DOTS  = [['1h', [['cloud_1h_5_12', '5/12'], ['cloud_1h_34_50', '34/50']]],   // higher tf, as dots
+                     ['1d', [['cloud_1d_5_12', '5/12']]]];
 
   // ── module state ─────────────────────────────────────────────────────────────
   let deps = { apiFetch: null, wsSend: null, esc: null, onLevels: null, onAtPrice: null };
@@ -192,6 +208,7 @@
           for (const k of Object.keys(DEFAULT_LV.on)) if (typeof o.on[k] === 'boolean') out.on[k] = o.on[k];
         }
         if (o.labels in LABEL_MODES) out.labels = o.labels;
+        else if (o.labels === 'near6') out.labels = 'near4';          // pre-2026-12-14 pref
       }
     } catch (e) {
       console.warn(TAG, 'level prefs unreadable:', e.message || e);
@@ -278,8 +295,9 @@
   // ── band custom series ──────────────────────────────────────────────────────
   // mode 'fill':    filled area between fast `a` and slow `b`, edge lines, colour by
   //                 a >= b; points flagged p:true (forming bar) are drawn provisional.
-  // mode 'outline': stepped outline of a and b (no fill) — one horizontal step per bar,
-  //                 vertical risers where the value changes. `forming` = dotted.
+  // mode 'outline': stepped band — one horizontal step per bar, faint fill between a and b
+  //                 plus 1px edges, coloured by a >= b. `forming` = dotted edges, no fill
+  //                 (it overlays the solid band for the same bars).
   class BandView {
     constructor(style, mode, forming) {
       this._style = style;
@@ -321,16 +339,17 @@
         ctx.fillStyle   = up ? st.up : st.down;
         ctx.strokeStyle = up ? st.upEdge : st.downEdge;
         ctx.globalAlpha = od.p ? STYLE.clouds.provisionalAlpha : 1;
-        ctx.setLineDash(od.p ? STYLE.clouds.provisionalDash : []);
         if (prev) {
           ctx.beginPath();
           ctx.moveTo(prev.x, prev.ya); ctx.lineTo(bar.x, ya);
           ctx.lineTo(bar.x, yb); ctx.lineTo(prev.x, prev.yb); ctx.closePath();
           ctx.fill();
-          ctx.beginPath();
-          ctx.moveTo(prev.x, prev.ya); ctx.lineTo(bar.x, ya);
-          ctx.moveTo(prev.x, prev.yb); ctx.lineTo(bar.x, yb);
-          ctx.stroke();
+          if (st.edgeWidth) {
+            ctx.beginPath();
+            ctx.moveTo(prev.x, prev.ya); ctx.lineTo(bar.x, ya);
+            ctx.moveTo(prev.x, prev.yb); ctx.lineTo(bar.x, yb);
+            ctx.stroke();
+          }
         } else {
           const w = Math.max(2, d.barSpacing * 0.6);
           ctx.fillRect(bar.x - w / 2, Math.min(ya, yb), w, Math.abs(ya - yb) || 1);
@@ -341,23 +360,28 @@
     _outline(ctx, d, from, to, pc) {
       const st = this._style;
       const half = d.barSpacing / 2;
-      ctx.strokeStyle = st.color;
-      ctx.lineWidth = st.width;
-      ctx.setLineDash(this._forming ? STYLE.mtf.formingDash : st.dash);
-      ctx.beginPath();
+      ctx.lineWidth = 1;
+      ctx.setLineDash(this._forming ? STYLE.mtf.formingDash : []);
       let prev = null;
       for (let i = from; i < to; i++) {
         const bar = d.bars[i], od = bar.originalData;
         const ya = od.a == null ? null : pc(od.a), yb = od.b == null ? null : pc(od.b);
         if (ya == null || yb == null) { prev = null; continue; }
+        const up = od.a >= od.b;
         const x0 = bar.x - half, x1 = bar.x + half;
+        if (!this._forming) {
+          ctx.fillStyle = up ? st.up : st.down;
+          ctx.fillRect(x0, Math.min(ya, yb), x1 - x0, Math.max(1, Math.abs(ya - yb)));
+        }
+        ctx.strokeStyle = up ? st.upEdge : st.downEdge;
+        ctx.beginPath();
         for (const [y, py] of [[ya, prev && prev.ya], [yb, prev && prev.yb]]) {
           if (py != null && Math.abs(py - y) > 0.5) { ctx.moveTo(x0, py); ctx.lineTo(x0, y); }
           ctx.moveTo(x0, y); ctx.lineTo(x1, y);
         }
+        ctx.stroke();
         prev = { ya, yb };
       }
-      ctx.stroke();
     }
   }
 
@@ -552,12 +576,12 @@
     });
     // bands first so candles draw on top
     const quiet = { lastValueVisible: false, priceLineVisible: false };
-    for (const name of ['34_50', '8_9', '5_12']) {          // strongest drawn last (on top)
-      bands[name] = chart.addCustomSeries(new BandView(STYLE.clouds[name], 'fill'), quiet);
-    }
-    for (const name of ['34_50', '5_12']) {
+    for (const name of ['34_50', '5_12']) {                 // 1h stepped bands sit behind the 10m clouds
       bands['mtf_' + name]  = chart.addCustomSeries(new BandView(STYLE.mtf[name], 'outline', false), quiet);
       bands['mtfp_' + name] = chart.addCustomSeries(new BandView(STYLE.mtf[name], 'outline', true), quiet);
+    }
+    for (const name of ['34_50', '8_9', '5_12']) {          // strongest drawn last (on top)
+      bands[name] = chart.addCustomSeries(new BandView(STYLE.clouds[name], 'fill'), quiet);
     }
     candles = chart.addSeries(LWC.CandlestickSeries, {
       upColor: '#22c55e', downColor: '#ef4444', borderVisible: false,
@@ -625,10 +649,20 @@
       lowerRefs.vol = chart.addSeries(LWC.HistogramSeries,
         { ...quiet, priceFormat: { type: 'custom', formatter: _fmtVol, minMove: 1 } }, P);
     } else if (lower.mode === 'rvol') {
-      lowerRefs.rvol = chart.addSeries(LWC.HistogramSeries,
-        { ...quiet, priceFormat: { type: 'custom', formatter: v => v.toFixed(2) + '×', minMove: 0.01 } }, P);
+      lowerRefs.rvol = chart.addSeries(LWC.HistogramSeries, {
+        ...quiet, priceFormat: { type: 'custom', formatter: v => v.toFixed(2) + '×', minMove: 0.01 },
+        // closing-auction bars (10×+) would flatten everything else: cap the scale
+        autoscaleInfoProvider: orig => {
+          const r = orig();
+          if (r && r.priceRange) {
+            r.priceRange.minValue = 0;
+            r.priceRange.maxValue = Math.min(Math.max(r.priceRange.maxValue, 1.2), RVOL_CAP);
+          }
+          return r;
+        },
+      }, P);
       lowerLines.push(lowerRefs.rvol.createPriceLine({
-        price: 1, color: L.rvolLine, lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: '1.0×' }));
+        price: 1, color: L.rvolLine, lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: '' }));
     } else if (lower.mode === 'spread') {
       lowerRefs.spread = chart.addSeries(LWC.HistogramSeries,
         { ...quiet, priceFormat: { type: 'price', precision: 2, minMove: 0.01 } }, P);
@@ -1049,7 +1083,7 @@
     }
     const labeled = new Set();
     if (lvPrefs.labels === 'all') clusters.forEach(c => labeled.add(c));
-    else if (lvPrefs.labels === 'near6' && px != null) {
+    else if (lvPrefs.labels === 'near4' && px != null) {
       clusters.filter(c => c.price > px).sort((x, y) => x.price - y.price).slice(0, LABELED_EACH).forEach(c => labeled.add(c));
       clusters.filter(c => c.price <= px).sort((x, y) => y.price - x.price).slice(0, LABELED_EACH).forEach(c => labeled.add(c));
     }
@@ -1061,9 +1095,8 @@
         lineStyle: isLbl ? 0 : 1, axisLabelVisible: false, title: '',
       }));
       if (isLbl && bg) {
-        let text = (SHORT_LABELS[c.rep.id] || c.rep.label.slice(0, 24)) + (c.items.length > 1 ? ` ×${c.items.length}` : '');
-        if (c.stale) text += ' · stale';
-        bg.tags.push({ price: c.price, text, color });
+        const text = (SHORT_LABELS[c.rep.id] || c.rep.label.slice(0, 14)) + (c.items.length > 1 ? ` ×${c.items.length}` : '');
+        bg.tags.push({ price: c.price, text, color });      // stale → faded colour
       }
     }
   }
@@ -1085,14 +1118,26 @@
     const byId = {};
     levelsData.levels.forEach(l => { if (l && typeof l === 'object') byId[l.id] = l; });
     const chip = (cls, text, title) => `<span class="lv-chip ${cls}" title="${_esc(title)}">${_esc(text)}</span>`;
-    let h = '';
-    for (const [id, lbl] of CLOUD_CHIPS) {
-      const l = byId[id];
-      const st = l && CHIP_STATE[l.state] ? l.state : null;
-      const stale = !!(l && l.stale);
-      h += chip(`lv-st-${st || 'na'}${stale ? ' lv-stale' : ''}`, `${lbl} ${st ? CHIP_STATE[st][0] : '–'}`,
-        `${lbl} cloud: ${st ? CHIP_STATE[st][1] : 'no data'}${stale ? ' (stale)' : ''}`);
+    const stOf = id => { const l = byId[id]; return { st: l && CHIP_STATE[l.state] ? l.state : null, stale: !!(l && l.stale) }; };
+    const desc = (tfl, id, lbl) => {
+      const { st, stale } = stOf(id);
+      return `${tfl} ${lbl}: ${st ? CHIP_STATE[st][1] : 'no data'}${stale ? ' (stale)' : ''}`;
+    };
+    // Ripster block: 10m 5/12 + 34/50 as filled cells, then 1h / 1d as dots (detail in tooltips)
+    let h = '<span class="cc-rip"><span class="cc-rip-lbl">10m</span>';
+    for (const [id, lbl] of RIP_CELLS) {
+      const { st, stale } = stOf(id);
+      h += `<span class="cc-rip-cell lv-st-${st || 'na'}${stale ? ' lv-stale' : ''}" title="${_esc(desc('10m', id, lbl) + ' cloud')}">` +
+        `${_esc(lbl)} ${st ? CHIP_STATE[st][0] : '–'}</span>`;
     }
+    for (const [tfl, cells] of RIP_DOTS) {
+      const title = cells.map(([id, lbl]) => desc(tfl, id, lbl)).join(' · ');
+      h += `<span class="cc-rip-mtf" title="${_esc(title)}">${tfl}` + cells.map(([id]) => {
+        const { st, stale } = stOf(id);
+        return `<i class="cc-dot lv-st-${st || 'na'}${stale ? ' lv-stale' : ''}"></i>`;
+      }).join('') + '</span>';
+    }
+    h += '</span>';
     const flip = byId.gex_gamma_flip;
     if (flip && (flip.state === 'above' || flip.state === 'below') && _num(flip.price) != null) {
       h += chip(`lv-chip-gex${flip.stale ? ' lv-stale' : ''}`, `γ flip ${CHIP_STATE[flip.state][0]}`,
@@ -1124,55 +1169,6 @@
     const puts  = `Puts < ${pu.toFixed(2)}` + (l != null ? ` · −1 ATR ${l.toFixed(2)}` : '');
     return `<span class="lv-chip cc-saty${stale ? ' lv-stale' : ''}" title="Saty triggers (prior close ± 0.236 ATR) and ±1 ATR${stale ? ' (stale)' : ''}">` +
       `<span class="cc-saty-c">${_esc(calls)}</span> <span class="cc-saty-sep">|</span> <span class="cc-saty-p">${_esc(puts)}</span></span>`;
-  }
-
-  // Legend: one swatch per visible overlay (colours straight from STYLE).
-  function _renderLegend() {
-    const el = _el('chartLegend');
-    if (!el) return;
-    const items = [];
-    const fill = (k, lbl) => {
-      const c = STYLE.clouds[k];
-      items.push(`<span class="cc-lg"><span class="cc-lg-fill" style="background:linear-gradient(90deg,${c.up} 50%,${c.down} 50%);` +
-        `border-color:${c.upEdge} ${c.downEdge} ${c.downEdge} ${c.upEdge}"></span>${lbl}</span>`);
-    };
-    const line = (color, width, dash, lbl) => {
-      const style = !dash || !dash.length ? 'solid' : dash[0] < 2 ? 'dotted' : 'dashed';
-      items.push(`<span class="cc-lg"><span class="cc-lg-line" style="border-top:${Math.max(1, width)}px ${style} ${color}"></span>${lbl}</span>`);
-    };
-    const tfl = tf === '1d' ? '1d' : tf;                     // clouds follow the active timeframe
-    if (overlays.c5_12)  fill('5_12', `${tfl} 5/12`);
-    if (overlays.c8_9)   fill('8_9', `${tfl} 8/9`);
-    if (overlays.c34_50) fill('34_50', `${tfl} 34/50`);
-    if (overlays.c5_12 || overlays.c8_9 || overlays.c34_50) {
-      items.push('<span class="cc-lg cc-lg-muted"><span class="cc-lg-fill cc-lg-prov"></span>forming</span>');
-    }
-    if (tf === '10m' && overlays.mtf) {
-      line(STYLE.mtf['5_12'].color, STYLE.mtf['5_12'].width, STYLE.mtf['5_12'].dash, '1h 5/12');
-      line(STYLE.mtf['34_50'].color, STYLE.mtf['34_50'].width, STYLE.mtf['34_50'].dash, '1h 34/50');
-      line(STYLE.mtf['5_12'].color, 1, STYLE.mtf.formingDash, 'forming hr');
-    }
-    const LG_SHORT = { saty: 'Saty', atr1: '±1 ATR', atr075: '±.75 ATR', pd: 'PD H/L', pm: 'PM H/L',
-                       vwap: 'VWAP', gex: 'GEX' };
-    for (const g of LEVEL_GROUPS) {
-      if (!lvPrefs.on[g.key]) continue;
-      if (g.key === 'sr') {
-        items.push(`<span class="cc-lg"><span class="cc-lg-fill" style="background:${STYLE.zones.fill};` +
-          `border-color:${STYLE.zones.border} transparent;border-width:1px 0"></span>S/R zone</span>`);
-      } else line(_lvColor(g.key), 1, null, LG_SHORT[g.key]);
-    }
-    if (overlays.atrz) {
-      const Z = STYLE.atrZones;
-      items.push(`<span class="cc-lg"><span class="cc-lg-fill" style="background:linear-gradient(90deg,${Z.warn} 50%,${Z.hot} 50%);` +
-        `border-color:transparent"></span>ATR ±.75 / ±1</span>`);
-    }
-    if (overlays.ext && tf === '10m' && !_isVix(ticker)) {
-      items.push(`<span class="cc-lg"><span class="cc-lg-fill" style="background:${STYLE.premarket};border-color:transparent"></span>premarket</span>`);
-    }
-    const LOWER_LBL = { vol: 'Volume', rvol: `RVOL vs ${RVOL_N}-bar avg · dashed 1.0×`,
-                        spread: '5−12 EMA spread', vix: `VIX ${tf}${lower.vixInv ? ' (inverted)' : ''}` };
-    if (lower.mode) items.push(`<span class="cc-lg cc-lg-muted">Lower: ${_esc(LOWER_LBL[lower.mode])}</span>`);
-    el.innerHTML = items.join('');
   }
 
   function _notifyLevels() {
@@ -1285,14 +1281,13 @@
       b.classList.toggle('active', on);
       b.setAttribute('aria-pressed', String(on));
     });
-    document.querySelectorAll('#chartOverlayChips [data-ov]').forEach(b => {
-      const k = b.dataset.ov;
-      const on = !!overlays[k];
-      b.classList.toggle('active', on);
-      b.setAttribute('aria-pressed', String(on));
+    document.querySelectorAll('#chartLayersList input[data-ov]').forEach(cb => {
+      const k = cb.dataset.ov;
+      cb.checked = !!overlays[k];
       const na = (k === 'mtf' && tf !== '10m') || (k === 'ext' && (tf !== '10m' || _isVix(ticker)));
-      b.disabled = na;
-      b.classList.toggle('na', na);
+      cb.disabled = na;
+      const row = cb.closest('.cc-lv-opt');
+      if (row) row.classList.toggle('na', na);
     });
     document.querySelectorAll('#chartLowerChips [data-lower]').forEach(b => {
       const on = b.dataset.lower === lower.mode;
@@ -1305,7 +1300,6 @@
       inv.classList.toggle('active', !!lower.vixInv);
       inv.setAttribute('aria-pressed', String(!!lower.vixInv));
     }
-    _renderLegend();
   }
 
   function _bindControls() {
@@ -1319,12 +1313,12 @@
       _msg(ticker ? `Loading ${ticker} ${b.textContent.trim()}…` : '', true);
       _loadBars(false);
     }, 'tf change'));
-    const ovWrap = _el('chartOverlayChips');
-    if (ovWrap) ovWrap.addEventListener('click', _safe(e => {
-      const b = e.target.closest('[data-ov]');
-      if (!b || b.disabled || !(b.dataset.ov in DEFAULT_OVERLAYS)) return;
-      const k = b.dataset.ov;
-      overlays[k] = !overlays[k];
+    const ovWrap = _el('chartLayersList');
+    if (ovWrap) ovWrap.addEventListener('change', _safe(e => {
+      const cb = e.target.closest('input[data-ov]');
+      if (!cb || cb.disabled || !(cb.dataset.ov in DEFAULT_OVERLAYS)) return;
+      const k = cb.dataset.ov;
+      overlays[k] = !!cb.checked;
       _saveOverlays();
       _syncControls();
       if (k === 'ext') _loadBars(true);
@@ -1394,16 +1388,19 @@
     _drawLevels();
     if (bg) bg.requestUpdate();
     _drawVixLevels();
-    _renderLegend();
     _renderLevelsPop();
   }
 
-  function _setLevelsPopOpen(open) {
-    const btn = _el('chartLevelsBtn'), pop = _el('chartLevelsPop');
+  const POPS = { levels: ['chartLevelsBtn', 'chartLevelsPop', 'Levels'],
+                 layers: ['chartLayersBtn', 'chartLayersPop', 'Layers'] };
+  function _setPopOpen(which, open) {
+    const [bid, pid, lbl] = POPS[which];
+    const btn = _el(bid), pop = _el(pid);
     if (!btn || !pop) return;
+    if (open) for (const k of Object.keys(POPS)) if (k !== which) _setPopOpen(k, false);
     pop.hidden = !open;
     btn.setAttribute('aria-expanded', String(open));
-    btn.textContent = open ? 'Levels ▴' : 'Levels ▾';
+    btn.textContent = `${lbl} ${open ? '▴' : '▾'}`;
     if (!open) return;
     // fixed-position so the chart panel's overflow (and a collapsed chart) can't clip it
     const r = btn.getBoundingClientRect();
@@ -1411,11 +1408,38 @@
     pop.style.left = Math.max(4, Math.round(r.right - pop.offsetWidth)) + 'px';
   }
 
+  // Button toggles; outside click / Escape / resize close.
+  function _bindPopChrome(which) {
+    const [bid, pid] = POPS[which];
+    const btn = _el(bid), pop = _el(pid);
+    if (!btn || !pop) return false;
+    btn.addEventListener('click', _safe(e => { e.stopPropagation(); _setPopOpen(which, pop.hidden); }, which + ' popover'));
+    // composedPath, not contains(): a click can re-render the list, so the clicked element is
+    // already detached when this runs; the path recorded at dispatch still has the popover.
+    document.addEventListener('click', e => {
+      if (pop.hidden) return;
+      const path = e.composedPath ? e.composedPath() : [e.target];
+      if (!path.includes(pop) && !path.includes(btn)) _setPopOpen(which, false);
+    });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && !pop.hidden) _setPopOpen(which, false); });
+    window.addEventListener('resize', () => { if (!pop.hidden) _setPopOpen(which, false); });
+    return true;
+  }
+
+  function _renderLayersPop() {
+    const list = _el('chartLayersList');
+    if (!list) return;
+    list.innerHTML = LAYER_DEFS.map(d => {
+      const [c1, c2] = d.sw();
+      return `<label class="cc-lv-opt"><input type="checkbox" data-ov="${d.key}">` +
+        `<span class="cc-ly-sw" style="background:linear-gradient(90deg,${c1} 50%,${c2} 50%)"></span>${_esc(d.label)}</label>`;
+    }).join('');
+  }
+
   function _bindLevelsPop() {
-    const btn = _el('chartLevelsBtn'), pop = _el('chartLevelsPop');
-    if (!btn || !pop) return;
+    const pop = _el('chartLevelsPop');
     _renderLevelsPop();
-    btn.addEventListener('click', _safe(e => { e.stopPropagation(); _setLevelsPopOpen(pop.hidden); }, 'levels popover'));
+    if (!_bindPopChrome('levels')) return;
     pop.addEventListener('change', _safe(e => {
       const cb = e.target.closest('input[data-lv]');
       if (!cb || !(cb.dataset.lv in lvPrefs.on)) return;
@@ -1430,21 +1454,14 @@
       _saveLv();
       _applyLevelPrefs();
     }, 'level labels'));
-    // composedPath, not contains(): a click re-renders the list, so the clicked element is
-    // already detached when this runs; the path recorded at dispatch still has the popover.
-    document.addEventListener('click', e => {
-      if (pop.hidden) return;
-      const path = e.composedPath ? e.composedPath() : [e.target];
-      if (!path.includes(pop) && !path.includes(btn)) _setLevelsPopOpen(false);
-    });
-    document.addEventListener('keydown', e => { if (e.key === 'Escape' && !pop.hidden) _setLevelsPopOpen(false); });
-    window.addEventListener('resize', () => { if (!pop.hidden) _setLevelsPopOpen(false); });
   }
 
   // ── public API ──────────────────────────────────────────────────────────────
   const api = {
     init: _safe(function (d) {
       deps = { ...deps, ...(d || {}) };
+      _renderLayersPop();
+      _bindPopChrome('layers');
       _bindControls();
       _bindLevelsPop();
       const atChip = _el('chartAtChip');

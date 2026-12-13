@@ -2201,7 +2201,20 @@
 
   // ── Analytics strip — fetches /api/analytics on ticker focus ─────────────
 
+  // Empty cells ("—", "— awaiting —", "— no history —", "γ flip —") take no space; the
+  // strip itself disappears when every cell is empty (CSS :has).
+  const _AC_EMPTY = new Set(['—', '— awaiting —', '— no history —', 'γ flip —']);
+  function _acMarkEmpty(cellId, valueEl) {
+    const cellEl = document.getElementById(cellId);
+    if (cellEl && valueEl) cellEl.classList.toggle('cc-ac-empty', _AC_EMPTY.has(valueEl.textContent.trim()));
+  }
+
   function _setAcCell(valueId, cellId, cellData, formatFn) {
+    _setAcCellInner(valueId, cellId, cellData, formatFn);
+    _acMarkEmpty(cellId, document.getElementById(valueId));
+  }
+
+  function _setAcCellInner(valueId, cellId, cellData, formatFn) {
     const valueEl = document.getElementById(valueId);
     const cellEl  = document.getElementById(cellId);
     if (!valueEl) return;
@@ -2233,7 +2246,7 @@
     });
     ['acCellIvRank', 'acCellImpliedMove', 'acCellGexFlip', 'acCellPcFlow'].forEach(id => {
       const el = document.getElementById(id);
-      if (el) el.classList.remove('stale');
+      if (el) el.classList.remove('stale', 'cc-ac-empty');
     });
   }
 
@@ -9156,6 +9169,7 @@
     valueEl.innerHTML = flipHtml + (_gexCell.terrainHtml || '');
     valueEl.style.color = '';
     if (cellEl) cellEl.classList.toggle('stale', !!(f && f.stale) || _gexCell.terrainStale);
+    _acMarkEmpty('acCellGexFlip', valueEl);
   }
 
   async function loadGexFlipCell(ticker) {

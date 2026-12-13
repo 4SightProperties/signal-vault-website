@@ -1188,6 +1188,29 @@ body { overflow: hidden; height: 100vh; height: 100dvh; display: flex; flex-dire
 .cc-lv-panel-btn { width: 100%; text-align: left; background: none; border: 0; padding: 0.15rem 0; color: var(--text-secondary);
                    font: inherit; cursor: pointer; }
 .cc-lv-panel-btn:hover { color: var(--text-primary); }
+.cc-lv-opt.na { opacity: 0.45; cursor: default; }
+.cc-ly-sw { display: inline-block; width: 14px; height: 7px; border-radius: 1px; }
+
+/* Ripster status block: 10m 5/12 + 34/50 as filled cells, 1h / 1d as dots */
+.cc-rip { display: inline-flex; align-items: stretch; gap: 0; border: 1px solid var(--border); border-radius: 3px;
+          overflow: hidden; font-size: 0.58rem; line-height: 1; white-space: nowrap; cursor: default; }
+.cc-rip-lbl { padding: 0.18rem 0.35rem; color: var(--text-muted); }
+.cc-rip-cell { padding: 0.18rem 0.4rem; font-weight: 600; }
+.cc-rip-cell.lv-st-above  { color: #4ade80; background: rgba(34,197,94,0.18); }
+.cc-rip-cell.lv-st-below  { color: #f87171; background: rgba(239,68,68,0.18); }
+.cc-rip-cell.lv-st-inside { color: #fbbf24; background: rgba(245,158,11,0.16); }
+.cc-rip-cell.lv-st-na     { color: var(--text-muted); }
+.cc-rip-mtf { display: inline-flex; align-items: center; gap: 3px; padding: 0 0.4rem; color: var(--text-muted);
+              border-left: 1px solid var(--border); }
+.cc-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--text-muted); }
+.cc-dot.lv-st-above  { background: #22c55e; }
+.cc-dot.lv-st-below  { background: #ef4444; }
+.cc-dot.lv-st-inside { background: #f59e0b; }
+.cc-rip .lv-stale { opacity: 0.5; }
+
+/* Analytics strip: empty cells take no space; the strip goes when all are empty */
+.cc-analytics-inline .cmd-analytics-cell.cc-ac-empty { display: none; }
+.cmd-analytics-strip.cc-analytics-inline:not(:has(.cmd-analytics-cell:not(.cc-ac-empty))) { display: none; }
 
 /* chart.html — the chart panel fills the window */
 body.cc-popout { background: var(--bg-primary, #0b0e14); }
@@ -6043,26 +6066,6 @@ button.sigv-row:hover { background: var(--bg-elevated); }
   color: var(--text-muted);
   pointer-events: none;
 }
-
-/* Legend row: one swatch per visible overlay (colours set inline from chart.js STYLE) */
-.cc-legend {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.15rem 0.7rem;
-  flex-shrink: 0;
-  padding: 0.12rem 0.55rem;
-  font-size: 0.56rem;
-  color: var(--text-muted);
-  border-bottom: 1px solid var(--border);
-}
-.cc-legend:empty { display: none; }
-.cc-lg { display: inline-flex; align-items: center; gap: 0.25rem; white-space: nowrap; }
-.cc-lg-muted { opacity: 0.8; }
-.cc-lg-fill { display: inline-block; width: 14px; height: 7px; border: 1px solid; border-radius: 1px; }
-.cc-lg-prov { background: rgba(148,163,184,0.18); border: 1px dashed rgba(148,163,184,0.7); }
-.cc-lg-line { display: inline-block; width: 16px; height: 0; }
-.cmd-col-center.cc-chart-collapsed .cc-legend { display: none; }
 
 /* GEX FLIP cell: flip from /api/levels on line 1, admin terrain below */
 .gex-ac-flip { display: block; font-size: 0.62rem; font-weight: 700; line-height: 1.25; color: var(--lv-gex, #a78bfa); }
