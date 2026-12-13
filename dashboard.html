@@ -7,7 +7,7 @@
   <title>Signal Vault — Command Center</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="stylesheet" href="css/style.css">
-  <link rel="stylesheet" href="css/dashboard.css?v=20261213c">
+  <link rel="stylesheet" href="css/dashboard.css?v=20261213d">
 </head>
 <body>
 
@@ -226,6 +226,8 @@
           <button type="button" class="cc-chip cc-ov" data-lower="vix" title="Lower pane: VIX candles, 5/12 band, key levels">VIX</button>
           <button type="button" class="cc-chip cc-ov" data-lower-inv hidden title="Invert VIX so a falling VIX plots up">Inverted</button>
         </div>
+        <button type="button" class="cc-chip cc-at-chip" id="chartAtChip" hidden
+                title="Clear the @ price (click the chart to set it)"></button>
         <button type="button" class="cc-chip cc-drawer-btn" id="chartDetailsBtn" aria-expanded="false"
                 title="ATR / structural levels panel">Levels ▾</button>
         <button type="button" class="cc-collapse-btn" id="chartCollapseBtn" aria-expanded="true"
@@ -588,7 +590,7 @@
 <script src="js/grid.js?v=20261112b"></script>
 <!-- TradingView Lightweight Charts — version pinned; attribution logo stays on (license) -->
 <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.4.0/dist/lightweight-charts.standalone.production.js"></script>
-<script src="js/chart.js?v=20261213c"></script>
-<script src="js/dashboard.js?v=20261212g"></script>
+<script src="js/chart.js?v=20261213d"></script>
+<script src="js/dashboard.js?v=20261213d"></script>
 </body>
 </html>

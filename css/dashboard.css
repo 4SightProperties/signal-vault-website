@@ -1162,6 +1162,16 @@ body { overflow: hidden; height: 100vh; height: 100dvh; display: flex; flex-dire
 
 /* @TP1 column — BS-projected % gain to next SR level. Display only, never clickable. */
 .chain-tp1 { font-weight: 600; }
+/* "@ price" column — chart click → projected value at that underlying (display only) */
+.chain-table.chain-at-off .chain-at { display: none; }
+.chain-table th.chain-at { color: #c4b5fd; white-space: nowrap; }
+.chain-table td.chain-at { color: var(--text-secondary); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.chain-at-pct.up { color: var(--accent); }
+.chain-at-pct.dn { color: var(--danger); }
+.chain-at-wait { color: var(--text-muted); }
+.chain-at-clear { background: none; border: 0; padding: 0 0 0 0.15rem; color: var(--text-muted); cursor: pointer; font-size: 0.65rem; }
+.chain-at-clear:hover { color: var(--text-primary); }
+.cc-chip.cc-at-chip { color: #c4b5fd; border-color: rgba(168, 85, 247, 0.45); }
 .chain-tp1.tp1-green { color: var(--accent); }       /* SR not the binding constraint */
 .chain-tp1.tp1-amber { color: var(--warning); }      /* would hit resistance before typical move */
 

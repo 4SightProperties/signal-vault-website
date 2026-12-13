@@ -8,6 +8,8 @@
 //   Lower pane (LWC v5 pane 1, shares the time scale): Volume · RVOL · Cloud spread ·
 //   VIX (GET /api/bars?ticker=VIX&tf= + /api/levels?ticker=VIX), selection persisted.
 //   VIX header readout (always on, any ticker): /api/levels?ticker=VIX every 60 s.
+//   @ price: click the main pane → purple dotted "@ price" line + deps.onAtPrice(price);
+//   cleared by the header chip, setAtPrice(null) or a ticker change.
 //   ws  {type:"subscribe_bars", ticker} → {type:"forming_bar", ticker, tf:"10m", bar}
 //
 // Live forming candle: stocks update from forming_bar pushes; VIX / tickers with no
@@ -67,6 +69,7 @@
     levels: { saty: '#f5a524', pd: '#9aa0aa', pm: '#9aa0aa', vwap: '#d946ef', gex: '#8b5cf6',
               stale: '#5b6170', unlabeledAlpha: '55' },
     breakeven: '#22d3ee',
+    atPrice: '#a855f7',
     lower: {                                    // lower pane
       volUp: 'rgba(34,197,94,0.45)', volDown: 'rgba(239,68,68,0.45)',
       rvolHi: 'rgba(34,197,94,0.60)', rvolLo: 'rgba(148,163,184,0.38)', rvolLine: '#9aa0aa',
@@ -99,7 +102,7 @@
                        ['cloud_1d_5_12', '1d 5/12']];
 
   // ── module state ─────────────────────────────────────────────────────────────
-  let deps = { apiFetch: null, wsSend: null, esc: null, onLevels: null };
+  let deps = { apiFetch: null, wsSend: null, esc: null, onLevels: null, onAtPrice: null };
   let overlays = _loadOverlays();
   let ticker = null, tf = '10m';
   let payload = null;          // last /api/bars for (ticker, tf)
@@ -114,6 +117,7 @@
   let liveForming = null;      // latest forming_bar for ticker (10m window)
   let closeTimer = null, pollTimer = null, refetchDebounce = null;
   let breakevenLine = null, breakevenPrice = null;
+  let atLine = null, atPrice = null;   // user-set "@ price" (survives tf changes, not ticker changes)
   let levelLines = [];
 
   let lower = _loadLower();    // {mode: 'vol'|'rvol'|'spread'|'vix'|null, vixInv}
@@ -504,7 +508,46 @@
     bg = new BgPrimitive();
     candles.attachPrimitive(bg);
     _buildLower();
+    chart.subscribeClick(_safe(_onChartClick, 'chart click'));
     return true;
+  }
+
+  // ── @ price ─────────────────────────────────────────────────────────────────
+  function _onChartClick(param) {
+    if (!param || !param.point || !ticker || !payload || !candles) return;
+    if (param.paneIndex != null && param.paneIndex !== 0) return;     // lower pane clicks don't set it
+    const p = candles.coordinateToPrice(param.point.y);
+    if (p == null || !Number.isFinite(p) || p <= 0) return;
+    _setAtPrice(Math.round(p * 100) / 100, true);
+  }
+
+  function _setAtPrice(price, notify) {
+    const p = _num(price);
+    const next = p != null && p > 0 ? p : null;
+    if (atLine && candles) { try { candles.removePriceLine(atLine); } catch (_) { /* gone */ } }
+    atLine = null;
+    const changed = next !== atPrice;
+    atPrice = next;
+    if (atPrice != null && candles) {
+      atLine = candles.createPriceLine({
+        price: atPrice, color: STYLE.atPrice, lineWidth: 1, lineStyle: 1,   // dotted
+        axisLabelVisible: true, title: '',
+      });
+    }
+    _drawLevels();
+    if (bg) bg.requestUpdate();
+    _renderAtChip();
+    if (notify && changed && deps.onAtPrice) {
+      try { deps.onAtPrice(atPrice); }
+      catch (e) { console.warn(TAG, 'onAtPrice hook failed:', e.message || e); }
+    }
+  }
+
+  function _renderAtChip() {
+    const b = _el('chartAtChip');
+    if (!b) return;
+    b.hidden = atPrice == null;
+    b.textContent = atPrice == null ? '' : `@ ${atPrice.toFixed(2)} ✕`;
   }
 
   // ── lower pane ──────────────────────────────────────────────────────────────
@@ -899,6 +942,7 @@
     levelLines = [];
     if (bg) { bg.zones = []; bg.tags = []; bg.atr = overlays.atrz ? _atrFromLevels() : null; }
     _pushBreakevenTag();
+    if (bg && atPrice != null) bg.tags.push({ price: atPrice, text: '@', color: STYLE.atPrice });
     if (!overlays.levels || !levelsData || levelsData.ticker !== ticker || !Array.isArray(levelsData.levels)) return;
     const px = _currentPrice();
     const levels = levelsData.levels.filter(l => l && typeof l === 'object');
@@ -1235,6 +1279,8 @@
     init: _safe(function (d) {
       deps = { ...deps, ...(d || {}) };
       _bindControls();
+      const atChip = _el('chartAtChip');
+      if (atChip) atChip.addEventListener('click', _safe(() => _setAtPrice(null, true), 'clear @ price'));
       _syncControls();
       if (!pollTimer) pollTimer = setInterval(_safe(_pollTick, 'poll'), POLL_MS);
       document.addEventListener('visibilitychange', _safe(() => {
@@ -1255,6 +1301,7 @@
       lastFormingMsg = 0;
       _ensureChart();
       _resetView();
+      _setAtPrice(null, true);
       _renderStatus();
       _notifyLevels();
       _syncControls();
@@ -1262,6 +1309,10 @@
       _subscribe();
       if (ticker) { _loadBars(false); _loadLevels(true); }
     }, 'setTicker'),
+
+    // "@ price": number sets the line (and fires onAtPrice if it changed); null clears.
+    setAtPrice: _safe(function (p) { _setAtPrice(p, true); }, 'setAtPrice'),
+    atPrice() { return atPrice; },
 
     // Current /api/levels payload for the focused ticker (null until loaded).
     currentLevels() { return levelsData && levelsData.ticker === ticker ? levelsData : null; },

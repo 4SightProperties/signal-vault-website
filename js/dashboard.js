@@ -141,6 +141,9 @@
   let _lastBaskets         = null;  // sorted basket array from last _renderBaskets call
   let _lastBasketsTimeframe = '?'; // timeframe string from last baskets payload
   let chainLastStrikesData = null;  // {strikes, bias, srCtx} — saved for compact-strip expand
+  let chainAtPrice         = null;  // chart "@ price" (click on chart) → /api/chain at_price column
+  let chainLastParams      = null;  // {ticker, expiry, bias, price} of the chain on screen
+  let chainAtSeq           = 0;     // newest @-column refetch wins
   let cockpitEntryMode     = 'auto';   // entry price mode: 'auto' | 'take_ask' | 'your_price'
   let cockpitExitLayer     = 'default'; // exit layer: 'default' | 'tight_trail' | 'cloud_break' | 'oco_bracket'
   let _tif                 = 'day';     // TIF for order open: 'day' | 'gtc'; reset on re-arm
@@ -1727,6 +1730,7 @@
           apiFetch,
           esc: _esc,
           onLevels: _gexFlipFromLevels,
+          onAtPrice: _onChartAtPrice,
           wsSend: (obj) => {
             if (!wsConn || wsConn.readyState !== WebSocket.OPEN) return false;
             wsConn.send(JSON.stringify(obj));
@@ -1876,6 +1880,7 @@
     const controls = document.getElementById('chainControls');
     if (controls) controls.style.display = 'flex';
 
+    chainAtPrice = null;               // @ price belongs to the previous ticker (chart clears its line too)
     loadChainExpirations(t, livePrice || trigger);
     // MTF row folded into the chart header's cloud chips (/api/levels) — /api/mtf no longer loaded here.
     _centerOverride = { chart: null, chain: null };
@@ -3089,9 +3094,14 @@
     if (cockpit1) cockpit1.innerHTML = '';
 
     try {
+      const atP    = chainAtPrice;
       const params = new URLSearchParams({ ticker, expiry, bias, price, n_strikes: 30 });
+      if (atP != null) params.set('at_price', atP.toFixed(2));
       const data   = await apiFetch(`/api/chain?${params}`);
+      chainLastParams = { ticker, expiry, bias, price };
+      if (atP != null) (data.strikes || []).forEach(s => { s._atFor = atP; });
       renderChain(data.strikes || [], bias, data);
+      if (chainAtPrice !== atP) _refreshAtColumn();   // @ price moved while this load was in flight
       _updateDirectionWarning();
     } catch (err) {
       _updateDirectionWarning();
@@ -3210,12 +3220,13 @@
   <td>${s.ask.toFixed(2)}</td>
   <td>${s.bid.toFixed(2)}</td>
   <td>${s.iv > 0 ? (s.iv * 100).toFixed(0) + '%' : '—'}</td>
+  <td class="chain-at">${_atCellHtml(s)}</td>
   <td class="chain-tp1${tp1Class}">${tp1Cell}</td>
 </tr>`;
     }).join('');
 
     chainBody.innerHTML = headerHtml + `
-<table class="chain-table${tp1Greyed ? ' chain-tp1-greyed' : ''}">
+<table class="chain-table${tp1Greyed ? ' chain-tp1-greyed' : ''}${chainAtPrice == null ? ' chain-at-off' : ''}">
   <thead>
     <tr>
       <th>${dirLabel}</th>
@@ -3223,11 +3234,14 @@
       <th>Ask</th>
       <th>Bid</th>
       <th>IV</th>
+      <th class="chain-at"></th>
       <th>@TP1</th>
     </tr>
   </thead>
   <tbody>${rows}</tbody>
 </table>`;
+
+    _setAtHead(chainBody.querySelector('table.chain-table'));
 
     const cockpitEl = document.getElementById('chainCockpit');
     if (cockpitEl && !opts.preserveCockpit) cockpitEl.innerHTML = '';
@@ -3260,6 +3274,95 @@
     // Scroll ATM row into view so the center strike is always visible
     const atmRow = chainBody.querySelector('tr.chain-atm');
     if (atmRow) atmRow.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+
+  // ── "@ price" column (chart click → /api/chain?at_price=) ───────────────────
+  // Display only: projected contract value / % if the stock were at the chart's @ price
+  // (same BS projection as @TP1). Never wired to an order.
+  function _atCellHtml(s) {
+    if (chainAtPrice == null) return '';
+    if (s._atFor !== chainAtPrice) return '<span class="chain-at-wait">…</span>';
+    if (s.at_value == null) return '—';
+    let h = '$' + Number(s.at_value).toFixed(2);
+    if (s.at_pct != null) {
+      const p = Number(s.at_pct);
+      h += ` <span class="chain-at-pct ${p >= 0 ? 'up' : 'dn'}">${p >= 0 ? '+' : ''}${Math.round(p)}%</span>`;
+    }
+    return h;
+  }
+
+  function _setAtHead(table) {
+    if (!table) return;
+    table.classList.toggle('chain-at-off', chainAtPrice == null);
+    const th = table.querySelector('thead th.chain-at');
+    if (!th) return;
+    if (chainAtPrice == null) { th.textContent = '@'; return; }
+    th.innerHTML = `@ ${_esc(chainAtPrice.toFixed(2))} <button type="button" class="chain-at-clear" title="Clear @ price">✕</button>`;
+    th.querySelector('.chain-at-clear').addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (window.CockpitChart) window.CockpitChart.setAtPrice(null);   // fires _onChartAtPrice(null)
+      else { chainAtPrice = null; _refreshAtColumn(); }
+    });
+  }
+
+  function _paintAtCells() {
+    const chainBody = document.getElementById('chainBody');
+    const data = chainLastStrikesData;
+    if (!chainBody || !data) return;
+    chainBody.querySelectorAll('table.chain-table tbody tr[data-idx]').forEach(tr => {
+      const s = data.strikes[+tr.dataset.idx];
+      const td = tr.querySelector('td.chain-at');
+      if (s && td) td.innerHTML = _atCellHtml(s);
+    });
+  }
+
+  function _onChartAtPrice(p) {
+    const next = (typeof p === 'number' && p > 0) ? p : null;
+    if (next === chainAtPrice) return;
+    chainAtPrice = next;
+    _refreshAtColumn();
+  }
+
+  // Refetch the chain on screen with at_price and fill only the @ column in place, so
+  // the armed contract, selection and scroll position are untouched.
+  async function _refreshAtColumn() {
+    const chainBody = document.getElementById('chainBody');
+    const table = chainBody && chainBody.querySelector('table.chain-table');
+    const data = chainLastStrikesData;
+    _setAtHead(table);
+    if (chainAtPrice == null) {
+      chainAtSeq++;
+      if (data) data.strikes.forEach(s => { delete s.at_value; delete s.at_pct; delete s._atFor; });
+      _paintAtCells();
+      return;
+    }
+    const lp = chainLastParams;
+    // No table on screen (armed → compact strip) still fetches: expanding re-renders from
+    // chainLastStrikesData and must find the values there.
+    if (!data || !lp || lp.ticker !== chainTicker) return;              // next loadChain carries at_price
+    _paintAtCells();                                                    // "…" while loading
+    const seq = ++chainAtSeq, want = chainAtPrice;
+    try {
+      const params = new URLSearchParams({
+        ticker: lp.ticker, expiry: lp.expiry, bias: lp.bias,
+        price: chainCurrentPrice || lp.price, n_strikes: 30, at_price: want.toFixed(2),
+      });
+      const res = await apiFetch(`/api/chain?${params}`);
+      if (seq !== chainAtSeq || want !== chainAtPrice || lp !== chainLastParams) return;   // superseded
+      const byStrike = new Map((res.strikes || []).map(r => [Number(r.strike), r]));
+      for (const s of data.strikes) {
+        const r = byStrike.get(Number(s.strike));
+        s.at_value = r && r.at_value != null ? r.at_value : null;
+        s.at_pct   = r && r.at_pct   != null ? r.at_pct   : null;
+        s._atFor   = want;
+      }
+      _paintAtCells();
+    } catch (err) {
+      console.warn('[chain] @ price refetch failed:', err && err.message ? err.message : err);
+      if (seq !== chainAtSeq) return;
+      for (const s of data.strikes) { s.at_value = null; s.at_pct = null; s._atFor = want; }
+      _paintAtCells();
+    }
   }
 
   // watchlist direction is the "long" | "short" enum from alerts/watchlist_board.py:38.
