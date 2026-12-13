@@ -11,6 +11,9 @@
 //   VIX header readout (always on, any ticker): /api/levels?ticker=VIX every 60 s.
 //   Pop-out (chart.html): same module; prefs are shared through localStorage, and a
 //   change made in either window is applied live in the other via the storage event.
+//   Levels popover ("Levels ▾"): one checkbox per level kind + "Labels: nearest 6 / all /
+//   none", persisted (sv.chart.levels.v1). A hidden kind draws nothing — no line, no tag,
+//   no legend entry (price lines and the zone primitive never drive autoscale anyway).
 //   @ price: click the main pane → purple dotted "@ price" line + deps.onAtPrice(price);
 //   cleared by the header chip, setAtPrice(null) or a ticker change.
 //   ws  {type:"subscribe_bars", ticker} → {type:"forming_bar", ticker, tf:"10m", bar}
@@ -40,8 +43,27 @@
   const MERGE_PCT      = 0.12;           // merge level lines within 0.12 % of price
   const LABELED_EACH   = 3;              // label 3 nearest above + 3 nearest below
   const LS_KEY         = 'sv.chart.overlays.v1';
+  // (the old `levels` master switch is gone — the Levels popover owns level visibility;
+  //  a saved `levels:false` from before is ignored so nobody is stuck with no levels)
   const DEFAULT_OVERLAYS = { c8_9: false, c5_12: true, c34_50: true, mtf: true,
-                             levels: true, ext: false, atrz: true };
+                             ext: false, atrz: true };
+  const LV_LS = 'sv.chart.levels.v1';
+  // A level belongs to the first group that matches its id (ids) or kind.
+  const LEVEL_GROUPS = [
+    { key: 'saty',   label: 'Saty triggers',                  ids: ['saty_call', 'saty_put'] },
+    { key: 'atr1',   label: '±1 ATR',                         ids: ['atr_upper_1', 'atr_lower_1'] },
+    { key: 'atr075', label: '±0.75 ATR',                      ids: ['zone_upper_075', 'zone_lower_075'] },
+    { key: 'pd',     label: 'Prior day H/L',                  kind: 'pd' },
+    { key: 'pm',     label: 'Premarket H/L',                  kind: 'pm' },
+    { key: 'vwap',   label: 'VWAP',                           kind: 'vwap' },
+    { key: 'gex',    label: 'GEX walls / flip (positioning)', kind: 'gex' },
+    { key: 'sr',     label: 'S/R pivot zones',                kind: 'sr_zone' },
+  ];
+  const LABEL_MODES = { near6: 'nearest 6', all: 'all', none: 'none' };
+  const DEFAULT_LV = {
+    on: { saty: true, atr1: true, atr075: false, pd: true, pm: true, vwap: true, gex: false, sr: false },
+    labels: 'near6',
+  };
   const LOWER_LS       = 'sv.chart.lower.v1';
   const LOWER_MODES    = ['vol', 'rvol', 'spread', 'vix'];
   const DEFAULT_LOWER  = { mode: 'vol', vixInv: false };
@@ -107,6 +129,7 @@
   // ── module state ─────────────────────────────────────────────────────────────
   let deps = { apiFetch: null, wsSend: null, esc: null, onLevels: null, onAtPrice: null };
   let overlays = _loadOverlays();
+  let lvPrefs = _loadLv();
   let ticker = null, tf = '10m';
   let payload = null;          // last /api/bars for (ticker, tf)
   let levelsData = null, levelsTs = 0, levelsFor = null;
@@ -160,6 +183,38 @@
       return { ...DEFAULT_OVERLAYS };
     }
   }
+  function _loadLv() {
+    const out = { on: { ...DEFAULT_LV.on }, labels: DEFAULT_LV.labels };
+    try {
+      const o = JSON.parse(localStorage.getItem(LV_LS) || 'null');
+      if (o && typeof o === 'object') {
+        if (o.on && typeof o.on === 'object') {
+          for (const k of Object.keys(DEFAULT_LV.on)) if (typeof o.on[k] === 'boolean') out.on[k] = o.on[k];
+        }
+        if (o.labels in LABEL_MODES) out.labels = o.labels;
+      }
+    } catch (e) {
+      console.warn(TAG, 'level prefs unreadable:', e.message || e);
+    }
+    return out;
+  }
+  function _saveLv() {
+    try { localStorage.setItem(LV_LS, JSON.stringify(lvPrefs)); }
+    catch (e) { console.warn(TAG, 'level prefs not saved:', e.message || e); }
+  }
+  function _lvGroup(l) {
+    for (const g of LEVEL_GROUPS) {
+      if (g.ids ? g.ids.includes(l.id) : l.kind === g.kind) return g.key;
+    }
+    return null;
+  }
+  function _lvVisible(l) { const g = _lvGroup(l); return !!(g && lvPrefs.on[g]); }
+  function _lvColor(key) {
+    if (key === 'saty' || key === 'atr1' || key === 'atr075') return STYLE.levels.saty;
+    if (key === 'sr') return STYLE.zones.border;
+    return STYLE.levels[key];
+  }
+
   function _loadLower() {
     try {
       const o = JSON.parse(localStorage.getItem(LOWER_LS) || 'null');
@@ -661,7 +716,7 @@
     lowerLines = [];
     if (!vixLevels || !Array.isArray(vixLevels.levels)) return;
     for (const l of vixLevels.levels) {
-      if (!l || !VIX_LEVEL_IDS.includes(l.id) || _num(l.price) == null) continue;
+      if (!l || !VIX_LEVEL_IDS.includes(l.id) || _num(l.price) == null || !_lvVisible(l)) continue;
       const color = l.stale ? STYLE.levels.stale : (STYLE.levels[l.kind] || STYLE.levels.pd);
       lowerLines.push(v.createPriceLine({
         price: _num(l.price), color, lineWidth: 1, lineStyle: 1, axisLabelVisible: false,
@@ -964,9 +1019,9 @@
     if (bg) { bg.zones = []; bg.tags = []; bg.atr = overlays.atrz ? _atrFromLevels() : null; }
     _pushBreakevenTag();
     if (bg && atPrice != null) bg.tags.push({ price: atPrice, text: '@', color: STYLE.atPrice });
-    if (!overlays.levels || !levelsData || levelsData.ticker !== ticker || !Array.isArray(levelsData.levels)) return;
+    if (!levelsData || levelsData.ticker !== ticker || !Array.isArray(levelsData.levels)) return;
     const px = _currentPrice();
-    const levels = levelsData.levels.filter(l => l && typeof l === 'object');
+    const levels = levelsData.levels.filter(l => l && typeof l === 'object' && _lvVisible(l));
 
     if (bg) {
       bg.zones = levels.filter(l => l.kind === 'sr_zone' && _num(l.low) != null && _num(l.high) != null)
@@ -993,7 +1048,8 @@
       c.stale = c.items.every(p => p.stale);
     }
     const labeled = new Set();
-    if (px != null) {
+    if (lvPrefs.labels === 'all') clusters.forEach(c => labeled.add(c));
+    else if (lvPrefs.labels === 'near6' && px != null) {
       clusters.filter(c => c.price > px).sort((x, y) => x.price - y.price).slice(0, LABELED_EACH).forEach(c => labeled.add(c));
       clusters.filter(c => c.price <= px).sort((x, y) => y.price - x.price).slice(0, LABELED_EACH).forEach(c => labeled.add(c));
     }
@@ -1096,13 +1152,14 @@
       line(STYLE.mtf['34_50'].color, STYLE.mtf['34_50'].width, STYLE.mtf['34_50'].dash, '1h 34/50');
       line(STYLE.mtf['5_12'].color, 1, STYLE.mtf.formingDash, 'forming hr');
     }
-    if (overlays.levels) {
-      items.push(`<span class="cc-lg"><span class="cc-lg-fill" style="background:${STYLE.zones.fill};` +
-        `border-color:${STYLE.zones.border} transparent;border-width:1px 0"></span>S/R zone</span>`);
-      line(STYLE.levels.saty, 1, null, 'Saty/ATR');
-      line(STYLE.levels.pd, 1, null, 'PD/PM');
-      line(STYLE.levels.vwap, 1, null, 'VWAP');
-      line(STYLE.levels.gex, 1, null, 'GEX');
+    const LG_SHORT = { saty: 'Saty', atr1: '±1 ATR', atr075: '±.75 ATR', pd: 'PD H/L', pm: 'PM H/L',
+                       vwap: 'VWAP', gex: 'GEX' };
+    for (const g of LEVEL_GROUPS) {
+      if (!lvPrefs.on[g.key]) continue;
+      if (g.key === 'sr') {
+        items.push(`<span class="cc-lg"><span class="cc-lg-fill" style="background:${STYLE.zones.fill};` +
+          `border-color:${STYLE.zones.border} transparent;border-width:1px 0"></span>S/R zone</span>`);
+      } else line(_lvColor(g.key), 1, null, LG_SHORT[g.key]);
     }
     if (overlays.atrz) {
       const Z = STYLE.atrZones;
@@ -1297,8 +1354,11 @@
 
   // Another window (cockpit ↔ pop-out) changed a saved pref: apply it here.
   function _onPrefsChanged(ev) {
-    if (!ev || (ev.key !== LS_KEY && ev.key !== LOWER_LS)) return;
-    if (ev.key === LS_KEY) {
+    if (!ev || (ev.key !== LS_KEY && ev.key !== LOWER_LS && ev.key !== LV_LS)) return;
+    if (ev.key === LV_LS) {
+      lvPrefs = _loadLv();
+      _applyLevelPrefs();
+    } else if (ev.key === LS_KEY) {
       const extBefore = overlays.ext;
       overlays = _loadOverlays();
       _syncControls();
@@ -1313,11 +1373,80 @@
     }
   }
 
+  // ── Levels popover ──────────────────────────────────────────────────────────
+  function _renderLevelsPop() {
+    const list = _el('chartLevelsList');
+    if (!list) return;
+    let h = '';
+    for (const g of LEVEL_GROUPS) {
+      h += `<label class="cc-lv-opt"><input type="checkbox" data-lv="${g.key}"${lvPrefs.on[g.key] ? ' checked' : ''}>` +
+        `<span class="cc-lv-sw" style="background:${_lvColor(g.key)}"></span>${_esc(g.label)}</label>`;
+    }
+    h += '<div class="cc-lv-labels" role="group" aria-label="Level labels"><span>Labels</span>';
+    for (const [k, lbl] of Object.entries(LABEL_MODES)) {
+      h += `<button type="button" class="cc-chip${lvPrefs.labels === k ? ' active' : ''}" data-lvlab="${k}" ` +
+        `aria-pressed="${lvPrefs.labels === k}">${_esc(lbl)}</button>`;
+    }
+    list.innerHTML = h + '</div>';
+  }
+
+  function _applyLevelPrefs() {
+    _drawLevels();
+    if (bg) bg.requestUpdate();
+    _drawVixLevels();
+    _renderLegend();
+    _renderLevelsPop();
+  }
+
+  function _setLevelsPopOpen(open) {
+    const btn = _el('chartLevelsBtn'), pop = _el('chartLevelsPop');
+    if (!btn || !pop) return;
+    pop.hidden = !open;
+    btn.setAttribute('aria-expanded', String(open));
+    btn.textContent = open ? 'Levels ▴' : 'Levels ▾';
+    if (!open) return;
+    // fixed-position so the chart panel's overflow (and a collapsed chart) can't clip it
+    const r = btn.getBoundingClientRect();
+    pop.style.top = Math.round(r.bottom + 4) + 'px';
+    pop.style.left = Math.max(4, Math.round(r.right - pop.offsetWidth)) + 'px';
+  }
+
+  function _bindLevelsPop() {
+    const btn = _el('chartLevelsBtn'), pop = _el('chartLevelsPop');
+    if (!btn || !pop) return;
+    _renderLevelsPop();
+    btn.addEventListener('click', _safe(e => { e.stopPropagation(); _setLevelsPopOpen(pop.hidden); }, 'levels popover'));
+    pop.addEventListener('change', _safe(e => {
+      const cb = e.target.closest('input[data-lv]');
+      if (!cb || !(cb.dataset.lv in lvPrefs.on)) return;
+      lvPrefs.on[cb.dataset.lv] = !!cb.checked;
+      _saveLv();
+      _applyLevelPrefs();
+    }, 'level toggle'));
+    pop.addEventListener('click', _safe(e => {
+      const b = e.target.closest('[data-lvlab]');
+      if (!b || !(b.dataset.lvlab in LABEL_MODES)) return;
+      lvPrefs.labels = b.dataset.lvlab;
+      _saveLv();
+      _applyLevelPrefs();
+    }, 'level labels'));
+    // composedPath, not contains(): a click re-renders the list, so the clicked element is
+    // already detached when this runs; the path recorded at dispatch still has the popover.
+    document.addEventListener('click', e => {
+      if (pop.hidden) return;
+      const path = e.composedPath ? e.composedPath() : [e.target];
+      if (!path.includes(pop) && !path.includes(btn)) _setLevelsPopOpen(false);
+    });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && !pop.hidden) _setLevelsPopOpen(false); });
+    window.addEventListener('resize', () => { if (!pop.hidden) _setLevelsPopOpen(false); });
+  }
+
   // ── public API ──────────────────────────────────────────────────────────────
   const api = {
     init: _safe(function (d) {
       deps = { ...deps, ...(d || {}) };
       _bindControls();
+      _bindLevelsPop();
       const atChip = _el('chartAtChip');
       if (atChip) atChip.addEventListener('click', _safe(() => _setAtPrice(null, true), 'clear @ price'));
       _syncControls();

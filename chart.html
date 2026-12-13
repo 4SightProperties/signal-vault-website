@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0b0e14">
   <title>Chart — Signal Vault</title>
   <link rel="stylesheet" href="css/style.css">
-  <link rel="stylesheet" href="css/dashboard.css?v=20261213e">
+  <link rel="stylesheet" href="css/dashboard.css?v=20261213g">
 </head>
 <body class="cc-popout">
   <!-- Pop-out chart: the cockpit chart alone. Follows the cockpit's focused ticker over a
@@ -28,7 +28,6 @@
           <button type="button" class="cc-chip cc-ov cc-ov-512" data-ov="c5_12">5/12</button>
           <button type="button" class="cc-chip cc-ov cc-ov-3450" data-ov="c34_50">34/50</button>
           <button type="button" class="cc-chip cc-ov" data-ov="mtf" title="Stepped 1h 5/12 + 34/50 clouds (10m only)">1h</button>
-          <button type="button" class="cc-chip cc-ov" data-ov="levels">Lvls</button>
           <button type="button" class="cc-chip cc-ov" data-ov="ext" title="Premarket bars (10m, stocks)">Ext</button>
           <button type="button" class="cc-chip cc-ov" data-ov="atrz" title="Saty ATR zones: prior close ±0.75 ATR (yellow) / ±1 ATR (red) — strip on the price axis, shading across today's session">ATR zones</button>
         </div>
@@ -38,6 +37,13 @@
           <button type="button" class="cc-chip cc-ov" data-lower="spread" title="Lower pane: 5 EMA − 12 EMA">Cloud spread</button>
           <button type="button" class="cc-chip cc-ov" data-lower="vix" title="Lower pane: VIX candles, 5/12 band, key levels">VIX</button>
           <button type="button" class="cc-chip cc-ov" data-lower-inv hidden title="Invert VIX so a falling VIX plots up">Inverted</button>
+        </div>
+        <div class="cc-lv-pop-wrap">
+          <button type="button" class="cc-chip cc-drawer-btn" id="chartLevelsBtn" aria-expanded="false"
+                  aria-controls="chartLevelsPop" title="Which levels the chart draws">Levels ▾</button>
+          <div class="cc-lv-pop" id="chartLevelsPop" hidden role="dialog" aria-label="Chart levels">
+            <div id="chartLevelsList"></div>
+          </div>
         </div>
         <button type="button" class="cc-chip cc-at-chip" id="chartAtChip" hidden
                 title="Clear the @ price (click the chart to set it)"></button>
@@ -53,7 +59,7 @@
 <script src="js/discord-auth.js"></script>
 <!-- TradingView Lightweight Charts — version pinned; attribution logo stays on (license) -->
 <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.4.0/dist/lightweight-charts.standalone.production.js"></script>
-<script src="js/chart.js?v=20261213f"></script>
-<script src="js/chart-popout.js?v=20261213e"></script>
+<script src="js/chart.js?v=20261213g"></script>
+<script src="js/chart-popout.js?v=20261213g"></script>
 </body>
 </html>

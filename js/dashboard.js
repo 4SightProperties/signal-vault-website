@@ -1784,7 +1784,7 @@
         const apply = () => {
           det.hidden = !open;
           detBtn.setAttribute('aria-expanded', String(open));
-          detBtn.textContent = open ? 'Levels ▴' : 'Levels ▾';
+          detBtn.textContent = open ? 'ATR / structural panel ▴' : 'ATR / structural panel ▾';
         };
         apply();
         detBtn.addEventListener('click', () => {

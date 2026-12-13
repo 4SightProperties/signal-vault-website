@@ -1174,6 +1174,21 @@ body { overflow: hidden; height: 100vh; height: 100dvh; display: flex; flex-dire
 .cc-chip.cc-at-chip { color: #c4b5fd; border-color: rgba(168, 85, 247, 0.45); }
 .cc-chip.cc-popout-btn { padding-left: 0.4rem; padding-right: 0.4rem; }
 
+/* Levels popover (fixed-position; placed under its button by chart.js) */
+.cc-lv-pop-wrap { position: relative; flex: 0 0 auto; }
+.cc-lv-pop { position: fixed; z-index: 60; min-width: 220px; padding: 0.4rem 0.5rem; border-radius: var(--radius-sm, 4px);
+             border: 1px solid var(--border); background: var(--bg-elevated); box-shadow: 0 6px 18px rgba(0,0,0,0.45);
+             font-size: 0.68rem; color: var(--text-secondary); }
+.cc-lv-opt { display: flex; align-items: center; gap: 0.4rem; padding: 0.18rem 0; cursor: pointer; white-space: nowrap; }
+.cc-lv-opt input { margin: 0; accent-color: #a855f7; }
+.cc-lv-sw { display: inline-block; width: 12px; height: 2px; border-radius: 1px; }
+.cc-lv-labels { display: flex; align-items: center; gap: 0.25rem; margin-top: 0.35rem; padding-top: 0.35rem; border-top: 1px solid var(--border); }
+.cc-lv-labels > span { color: var(--text-muted); margin-right: 0.15rem; }
+.cc-lv-sep { margin: 0.35rem 0 0.25rem; border-top: 1px solid var(--border); }
+.cc-lv-panel-btn { width: 100%; text-align: left; background: none; border: 0; padding: 0.15rem 0; color: var(--text-secondary);
+                   font: inherit; cursor: pointer; }
+.cc-lv-panel-btn:hover { color: var(--text-primary); }
+
 /* chart.html — the chart panel fills the window */
 body.cc-popout { background: var(--bg-primary, #0b0e14); }
 body.cc-popout .cc-chart-panel { flex: 1 1 auto; border-bottom: 0; }

@@ -7,7 +7,7 @@
   <title>Signal Vault — Command Center</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="stylesheet" href="css/style.css">
-  <link rel="stylesheet" href="css/dashboard.css?v=20261213e">
+  <link rel="stylesheet" href="css/dashboard.css?v=20261213g">
 </head>
 <body>
 
@@ -215,7 +215,6 @@
           <button type="button" class="cc-chip cc-ov cc-ov-512" data-ov="c5_12">5/12</button>
           <button type="button" class="cc-chip cc-ov cc-ov-3450" data-ov="c34_50">34/50</button>
           <button type="button" class="cc-chip cc-ov" data-ov="mtf" title="Stepped 1h 5/12 + 34/50 clouds (10m only)">1h</button>
-          <button type="button" class="cc-chip cc-ov" data-ov="levels">Lvls</button>
           <button type="button" class="cc-chip cc-ov" data-ov="ext" title="Premarket bars (10m, stocks)">Ext</button>
           <button type="button" class="cc-chip cc-ov" data-ov="atrz" title="Saty ATR zones: prior close ±0.75 ATR (yellow) / ±1 ATR (red) — strip on the price axis, shading across today's session">ATR zones</button>
         </div>
@@ -228,8 +227,16 @@
         </div>
         <button type="button" class="cc-chip cc-at-chip" id="chartAtChip" hidden
                 title="Clear the @ price (click the chart to set it)"></button>
-        <button type="button" class="cc-chip cc-drawer-btn" id="chartDetailsBtn" aria-expanded="false"
-                title="ATR / structural levels panel">Levels ▾</button>
+        <div class="cc-lv-pop-wrap">
+          <button type="button" class="cc-chip cc-drawer-btn" id="chartLevelsBtn" aria-expanded="false"
+                  aria-controls="chartLevelsPop" title="Which levels the chart draws">Levels ▾</button>
+          <div class="cc-lv-pop" id="chartLevelsPop" hidden role="dialog" aria-label="Chart levels">
+            <div id="chartLevelsList"></div>
+            <div class="cc-lv-sep"></div>
+            <button type="button" class="cc-lv-panel-btn" id="chartDetailsBtn" aria-expanded="false"
+                    title="Watchlist-derived ATR / structural levels panel under the chart header">ATR / structural panel ▾</button>
+          </div>
+        </div>
         <button type="button" class="cc-chip cc-popout-btn" id="chartPopoutBtn"
                 title="Open the chart in its own window (follows this cockpit's ticker)">⧉</button>
         <button type="button" class="cc-collapse-btn" id="chartCollapseBtn" aria-expanded="true"
@@ -592,7 +599,7 @@
 <script src="js/grid.js?v=20261112b"></script>
 <!-- TradingView Lightweight Charts — version pinned; attribution logo stays on (license) -->
 <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.4.0/dist/lightweight-charts.standalone.production.js"></script>
-<script src="js/chart.js?v=20261213f"></script>
-<script src="js/dashboard.js?v=20261213e"></script>
+<script src="js/chart.js?v=20261213g"></script>
+<script src="js/dashboard.js?v=20261213g"></script>
 </body>
 </html>
