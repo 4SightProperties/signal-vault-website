@@ -5,6 +5,10 @@
 //       bars), clouds_provisional (forming bar only), 10m mtf (stepped 1h 5/12 + 34/50,
 //       forming + provisional), session_breaks, pre (premarket 5m, ext=1 — aggregated to
 //       10m client-side so premarket spacing matches the session bars)
+//       vwap / vwap_forming / vwap_live (10m + 1h): session VWAP anchored 04:00 ET
+//       (premarket always in the sum), drawn as a curve — one line per session, no joins,
+//       axis tag at the latest value; Levels ▸ VWAP toggles it. The live stream bar
+//       extends it: (pv + hlc3·v) / (V + v) from the vwap_live base of that 10m window.
 //   GET /api/levels?ticker=                      level lines + cloud status chips
 //   Lower pane (LWC v5 pane 1, shares the time scale): Volume · RVOL · Cloud spread ·
 //   VIX (GET /api/bars?ticker=VIX&tf= + /api/levels?ticker=VIX), selection persisted.
@@ -24,7 +28,8 @@
 //   cleared by the header chip, setAtPrice(null) or a ticker change.
 //   ws  {type:"subscribe_bars", ticker} → {type:"forming_bar", ticker, tf:"10m", bar}
 //
-// Live forming candle: stocks update from forming_bar pushes; VIX / tickers with no
+// Live forming candle: stocks update from forming_bar pushes (04:00–16:00; a premarket
+// forming bar is drawn only on 10m with Ext on); VIX / tickers with no
 // stream data poll /api/bars every 60 s. At each bar close (+25 s) /api/bars is
 // refetched so the official closed bar replaces the forming one.
 //
@@ -144,7 +149,7 @@
   };
   // Cluster representative when levels merge: the line sits at that level's exact price.
   const KIND_PRIORITY = ['gex', 'saty', 'vwap', 'pd', 'pm'];
-  const LINE_KINDS    = ['saty', 'pd', 'pm', 'vwap', 'gex'];   // drawn as price lines
+  const LINE_KINDS    = ['saty', 'pd', 'pm', 'gex'];   // drawn as price lines (VWAP is a curve)
   const SHORT_LABELS = {
     saty_call: 'Saty C', saty_put: 'Saty P', atr_upper_1: '+1 ATR', atr_lower_1: '−1 ATR',
     zone_upper_075: '+.75 ATR', zone_lower_075: '−.75 ATR', pd_high: 'PDH', pd_low: 'PDL',
@@ -184,6 +189,7 @@
   let vixPayload = null, vixLevels = null, vixLevelsTs = 0, vixSeq = 0;
 
   let chart = null, candles = null, bg = null;
+  let vwapSeries = [];         // line-series pool, one per session segment (no joins)
   const bands = {};            // name -> series (8_9, 5_12, 34_50, mtf_5_12, mtf_34_50, mtfp_5_12, mtfp_34_50)
 
   // ── helpers ─────────────────────────────────────────────────────────────────
@@ -965,6 +971,7 @@
     vixSeq++;
     for (const k of Object.keys(lowerRefs)) lowerRefs[k].setData([]);
     for (const k of Object.keys(bands)) bands[k].setData([]);
+    for (const s of vwapSeries) s.setData([]);
     for (const pl of levelLines) { try { candles.removePriceLine(pl); } catch (_) { /* already gone */ } }
     levelLines = [];
     if (breakevenLine) { try { candles.removePriceLine(breakevenLine); } catch (_) { /* gone */ } breakevenLine = null; }
@@ -998,9 +1005,15 @@
 
   // Forming candle actually shown: server forming, overridden by the live stream for 10m,
   // or with the stream's high/low/close merged in for the forming 1h / 1d candle.
+  // A stream bar is used in regular hours always; a premarket one only on 10m with Ext on.
+  function _liveUsable(lf) {
+    if (!lf) return false;
+    if (_inSession(lf.t * 1000)) return true;
+    return tf === '10m' && !!overlays.ext && !_isVix(ticker);
+  }
   function _effectiveForming() {
     const f = payload && payload.forming;
-    const lf = liveForming;
+    const lf = _liveUsable(liveForming) ? liveForming : null;
     if (!lf) return f || null;
     if (tf === '10m') {
       if (!f || lf.t >= f.t) return { t: lf.t, o: lf.o, h: lf.h, l: lf.l, c: lf.c, v: lf.v };
@@ -1022,11 +1035,14 @@
     const pre  = (overlays.ext && tf === '10m' && Array.isArray(payload.pre)) ? _aggPre10(payload.pre, bars) : [];
     const forming = _effectiveForming();
     const all = pre.concat(bars).sort((x, y) => x.t - y.t);
-    if (forming && (!all.length || forming.t > all[all.length - 1].t)) all.push(forming);
+    if (forming && all.length && forming.t === all[all.length - 1].t &&
+        !bars.some(b => b.t === forming.t)) all[all.length - 1] = forming;   // live premarket bin wins
+    else if (forming && (!all.length || forming.t > all[all.length - 1].t)) all.push(forming);
 
     candles.setData(all.map(_candle));
     lastAll = all;
     _renderLower();
+    _renderVwap();
 
     const clouds = payload.clouds || {};
     const prov = payload.clouds_provisional || {};
@@ -1102,6 +1118,60 @@
     if (lastAll.length && lastAll[lastAll.length - 1].t === f.t) lastAll = lastAll.slice(0, -1).concat([f]);
     else if (!lastAll.length || f.t > lastAll[lastAll.length - 1].t) lastAll = lastAll.concat([f]);
     if (lowerRefs.vol || lowerRefs.rvol) _renderLower();
+    _renderVwap();
+  }
+
+  // ── VWAP curve (04:00 ET anchor; server: engine/levels/vwap.py) ─────────────
+  // Forming point: the stream bar extends the server's running sums for that 10m
+  // window; otherwise the server's vwap_forming (through its latest 5m data).
+  function _vwapFormingPoint(forming) {
+    if (!forming || !payload) return null;
+    const lf = _liveUsable(liveForming) ? liveForming : null;
+    const bases = Array.isArray(payload.vwap_live) ? payload.vwap_live : [];
+    const base = lf ? bases.find(x => x && x.t === lf.t) : null;
+    if (lf && base && forming.t <= lf.t) {
+      const v = Math.max(0, _num(lf.v) || 0);
+      const V = (_num(base.v) || 0) + v;
+      if (V > 0) return { t: forming.t, v: ((_num(base.pv) || 0) + (lf.h + lf.l + lf.c) / 3 * v) / V };
+    }
+    const vf = payload.vwap_forming;
+    return vf && vf.t === forming.t && _num(vf.v) != null ? { t: vf.t, v: _num(vf.v) } : null;
+  }
+
+  function _vwapSegments() {
+    if (!payload || tf === '1d' || !lvPrefs.on.vwap || !Array.isArray(payload.vwap)) return [];
+    const drawn = new Set(lastAll.map(b => b.t));          // never add time points
+    const pts = payload.vwap.filter(p => p && drawn.has(p.t) && _num(p.v) != null)
+      .map(p => ({ t: p.t, v: _num(p.v) }));
+    const fp = _vwapFormingPoint(_effectiveForming());
+    if (fp && drawn.has(fp.t)) {
+      while (pts.length && pts[pts.length - 1].t >= fp.t) pts.pop();
+      pts.push(fp);
+    }
+    const segs = [];
+    let key = null;
+    for (const p of pts) {
+      const e = _et(p.t * 1000), k = `${e.y}-${e.mon}-${e.d}`;
+      if (k !== key) { segs.push([]); key = k; }
+      segs[segs.length - 1].push({ time: p.t, value: p.v });
+    }
+    return segs;
+  }
+
+  function _renderVwap() {
+    if (!chart) return;
+    const segs = _vwapSegments();
+    while (vwapSeries.length < segs.length) {
+      vwapSeries.push(chart.addSeries(LWC.LineSeries, {
+        color: STYLE.levels.vwap, lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false,
+        crosshairMarkerVisible: false, title: '', autoscaleInfoProvider: () => null,
+      }));
+    }
+    vwapSeries.forEach((s, i) => {
+      const last = i === segs.length - 1;
+      s.applyOptions({ lastValueVisible: last, title: last ? 'VWAP' : '' });
+      s.setData(segs[i] || []);
+    });
   }
 
   // Today's regular session on an intraday view: first/last bar time and whether it is
@@ -1414,7 +1484,7 @@
     lastFormingMsg = Date.now();
     const prevT = liveForming ? liveForming.t : (payload && payload.forming ? payload.forming.t : null);
     liveForming = bar;
-    if (!payload) return;
+    if (!payload || !_liveUsable(bar)) return;          // premarket bar, Ext off / not 10m
     if (prevT != null && bar.t > prevT) {
       // a new 10m window opened → the previous bar closed: refetch the official bar
       if (refetchDebounce) clearTimeout(refetchDebounce);
@@ -1560,6 +1630,7 @@
 
   function _applyLevelPrefs() {
     _drawLevels();
+    _renderVwap();
     if (bg) bg.requestUpdate();
     _drawVixLevels();
     _renderLevelsPop();
