@@ -189,7 +189,8 @@
   let vixPayload = null, vixLevels = null, vixLevelsTs = 0, vixSeq = 0;
 
   let chart = null, candles = null, bg = null;
-  let vwapSeries = [];         // line-series pool, one per session segment (no joins)
+  let vwapSeries = [];
+  const dbg = { renders: 0, candleSetData: 0, fits: 0 };   // read by dev/harness-check.js only         // line-series pool, one per session segment (no joins)
   const bands = {};            // name -> series (8_9, 5_12, 34_50, mtf_5_12, mtf_34_50, mtfp_5_12, mtfp_34_50)
 
   // ── helpers ─────────────────────────────────────────────────────────────────
@@ -436,7 +437,7 @@
   //             the price-scale tick labels; stacked so they don't overlap each other.
   class BgPrimitive {
     constructor() {
-      this.breaks = []; this.pre = []; this.zones = []; this.tags = []; this._p = null;
+      this.breaks = []; this.pre = []; this.zones = []; this.tags = []; this._p = null; this.lastTags = [];
       this.atr = null;        // {u1, u075, l075, l1, stale} | null
       this.session = null;    // {from, to, open} today's regular-session bar times | null
     }
@@ -556,14 +557,20 @@
           items.push({ y, text, color: tag.color, w: ctx.measureText(text).width + T.padX * 2 });
         }
         items.sort((a, b) => a.y - b.y);
-        // de-overlap: push each tag below the previous one, then pull back up from the bottom
+        // de-overlap inside the pane: top-down push (each tag at least one step below the
+        // previous, never above the pane), then bottom-up pull (never below the pane). The
+        // tag moves; its leader line goes back to the level's true price.
         const step = T.height + T.gap;
-        for (let i = 1; i < items.length; i++) items[i].yy = Math.max(items[i].y, (items[i - 1].yy ?? items[i - 1].y) + step);
-        if (items.length) items[0].yy = items[0].y;
+        const top0 = T.height / 2, bot0 = mediaSize.height - T.height / 2;
+        for (let i = 0; i < items.length; i++) {
+          const prev = i ? items[i - 1].yy + step : top0;
+          items[i].yy = Math.max(items[i].y, prev);
+        }
         for (let i = items.length - 1; i >= 0; i--) {
-          const lim = i === items.length - 1 ? mediaSize.height - T.height / 2 : items[i + 1].yy - step;
+          const lim = i === items.length - 1 ? bot0 : items[i + 1].yy - step;
           items[i].yy = Math.min(items[i].yy, lim);
         }
+        this.lastTags = items.map(it => ({ y: it.y, yy: it.yy, h: T.height, text: it.text }));
         for (const it of items) {
           const x = mediaSize.width - T.rightInset - it.w;
           const top = Math.round(it.yy - T.height / 2);
@@ -1040,6 +1047,7 @@
     else if (forming && (!all.length || forming.t > all[all.length - 1].t)) all.push(forming);
 
     candles.setData(all.map(_candle));
+    dbg.renders++; dbg.candleSetData++;
     lastAll = all;
     _renderLower();
     _renderVwap();
@@ -1079,6 +1087,7 @@
     }
 
     _renderBasisBadge();
+    _safe(_renderStatus, 'status chips')();       // basis note follows tf / basis changes
     bg.breaks = Array.isArray(payload.session_breaks) ? payload.session_breaks.slice() : [];
     bg.pre = pre.map(b => b.t);
     bg.session = _todaySession(all);
@@ -1088,6 +1097,7 @@
     if (viewFresh) {
       // new ticker / tf: forget any manual price-axis drag, fit, then park on the latest bar
       viewFresh = false;
+      dbg.fits++;
       chart.priceScale('right').applyOptions({ autoScale: true });
       ts.fitContent();
       const n = all.length;
@@ -1280,7 +1290,8 @@
       wrap.appendChild(el);
     }
     const pb = _payloadBasis();
-    const show = !!(pb && pb !== SIGNAL_BASIS && tf !== '1d');
+    const show = false;          // moved: amber note beside the cloud block (_renderStatus)
+    void pb;
     el.hidden = !show;
     if (show) {
       el.textContent = `Clouds: ${_basisLabel(pb)} bars · not signal basis`;
@@ -1353,8 +1364,14 @@
       }).join('') + '</span>';
     }
     h += '</span>';
+    // Non-signal cloud basis: small amber note beside the cloud block (was an overlay on the chart)
+    const pb = _payloadBasis();
+    if (pb && pb !== SIGNAL_BASIS && tf !== '1d') {
+      h += `<span class="cc-basis-note" title="${_esc(`10m / 1h clouds computed on ${_basisLabel(pb)} bars. The live scanner uses ${_basisLabel(SIGNAL_BASIS)}.`)}">` +
+        `Clouds: ${_esc(_basisLabel(pb))} bars · not signal basis</span>`;
+    }
     const flip = byId.gex_gamma_flip;
-    if (flip && (flip.state === 'above' || flip.state === 'below') && _num(flip.price) != null) {
+    if (!_el('ccGexChip') && flip && (flip.state === 'above' || flip.state === 'below') && _num(flip.price) != null) {
       h += chip(`lv-chip-gex${flip.stale ? ' lv-stale' : ''}`, `γ flip ${CHIP_STATE[flip.state][0]}`,
         `Gamma flip ${_num(flip.price).toFixed(2)}: ${CHIP_STATE[flip.state][1]} — dealer positioning, not a signal` +
         (flip.stale ? ' (stale)' : ''));
@@ -1364,12 +1381,14 @@
 
   // "57% of ATR · range $4.20 / $7.35" — yellow ≥ 75 %, red ≥ 100 %.
   function _dayRangeHtml() {
+    if (!levelsData || levelsData.ticker !== ticker) return '';      // bars can land before levels
     const atr = _num(levelsData.atr), frac = _num(levelsData.day_range_pct);
     if (atr == null || frac == null || atr <= 0) return '';
     const pct = frac * 100;
     const cls = pct >= 100 ? 'cc-dr-hot' : pct >= 75 ? 'cc-dr-warn' : '';
-    const text = `${Math.round(pct)}% of ATR · range $${(frac * atr).toFixed(2)} / $${atr.toFixed(2)}`;
-    return `<span class="cc-dr ${cls}" title="Today's high−low as a share of the daily ATR">` +
+    const text = `${Math.round(pct)}% ATR $${(frac * atr).toFixed(2)}/${atr.toFixed(2)}`;
+    const tip = `${Math.round(pct)}% of ATR — today's high−low range $${(frac * atr).toFixed(2)} of the daily ATR $${atr.toFixed(2)}`;
+    return `<span class="cc-dr ${cls}" title="${_esc(tip)}">` +
       `<span class="cc-dr-bar"><span class="cc-dr-fill" style="width:${Math.min(100, Math.max(0, pct)).toFixed(0)}%"></span></span>` +
       `${_esc(text)}</span>`;
   }
@@ -1380,10 +1399,13 @@
     const c = p('saty_call'), u = p('atr_upper_1'), pu = p('saty_put'), l = p('atr_lower_1');
     if (c == null || pu == null) return '';
     const stale = ['saty_call', 'saty_put'].some(id => byId[id] && byId[id].stale);
-    const calls = `Calls > ${c.toFixed(2)}` + (u != null ? ` · +1 ATR ${u.toFixed(2)}` : '');
-    const puts  = `Puts < ${pu.toFixed(2)}` + (l != null ? ` · −1 ATR ${l.toFixed(2)}` : '');
-    return `<span class="lv-chip cc-saty${stale ? ' lv-stale' : ''}" title="Saty triggers (prior close ± 0.236 ATR) and ±1 ATR${stale ? ' (stale)' : ''}">` +
-      `<span class="cc-saty-c">${_esc(calls)}</span> <span class="cc-saty-sep">|</span> <span class="cc-saty-p">${_esc(puts)}</span></span>`;
+    const calls = `C>${c.toFixed(2)}` + (u != null ? ` +1A ${u.toFixed(2)}` : '');
+    const puts  = `P<${pu.toFixed(2)}` + (l != null ? ` −1A ${l.toFixed(2)}` : '');
+    const tip = `Saty triggers (prior close ± 0.236 ATR) and ±1 ATR${stale ? ' (stale)' : ''}\n` +
+      `Calls > ${c.toFixed(2)}` + (u != null ? ` · +1 ATR ${u.toFixed(2)}` : '') + '\n' +
+      `Puts < ${pu.toFixed(2)}` + (l != null ? ` · −1 ATR ${l.toFixed(2)}` : '');
+    return `<span class="lv-chip cc-saty${stale ? ' lv-stale' : ''}" title="${_esc(tip)}">` +
+      `<span class="cc-saty-c">${_esc(calls)}</span> <span class="cc-saty-sep">|</span><span class="cc-saty-p">${_esc(puts)}</span></span>`;
   }
 
   function _notifyLevels() {
@@ -1411,8 +1433,10 @@
         return;
       }
       payload = data;
-      _syncControls();
-      _renderStatus();
+      // Candles first: chip / control rendering must never block the chart (a throw here
+      // used to leave "Loading…" up until the next refetch when bars beat /api/levels).
+      _safe(_syncControls, 'controls')();
+      _safe(_renderStatus, 'status chips')();
       if (liveForming && data.forming && liveForming.t < data.forming.t) liveForming = null;
       if (liveForming && !data.forming && data.bars.length && liveForming.t <= data.bars[data.bars.length - 1].t) liveForming = null;
       _render(keepRange);
@@ -1749,6 +1773,22 @@
     // "@ price": number sets the line (and fires onAtPrice if it changed); null clears.
     setAtPrice: _safe(function (p) { _setAtPrice(p, true); }, 'setAtPrice'),
     atPrice() { return atPrice; },
+
+    // Read-only state snapshot for the dev harness regression check (dev/harness-check.js).
+    _debug() {
+      const data = candles ? candles.data() : [];
+      const r = chart ? chart.timeScale().getVisibleLogicalRange() : null;
+      return { ticker, tf, ...dbg, candles: data.length, lastT: data.length ? data[data.length - 1].time : null,
+               payloadBars: payload && payload.bars ? payload.bars.length : 0,
+               payloadPre: payload && Array.isArray(payload.pre) ? payload.pre.length : 0,
+               forming: payload ? _effectiveForming() : null, liveForming,
+               range: r ? { from: r.from, to: r.to } : null, msg: (_el('chartMsg') || {}).textContent || '',
+               msgShown: !!(_el('chartMsg') && _el('chartMsg').style.display !== 'none'),
+               vwapSegs: vwapSeries.filter(x => x.data().length).length,
+               vwapLast: (() => { const v = vwapSeries.filter(x => x.data().length); if (!v.length) return null;
+                                  const d = v[v.length - 1].data(); return d[d.length - 1]; })(),
+               ext: !!overlays.ext, basis, tags: bg ? bg.lastTags : [] };
+    },
 
     // Current /api/levels payload for the focused ticker (null until loaded).
     currentLevels() { return levelsData && levelsData.ticker === ticker ? levelsData : null; },

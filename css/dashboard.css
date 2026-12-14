@@ -1218,9 +1218,6 @@ body { overflow: hidden; height: 100vh; height: 100dvh; display: flex; flex-dire
                   padding: 0.12rem 0.4rem; border: 1px dashed #f59e0b; border-radius: 3px;
                   background: rgba(11,14,20,0.82); color: #fbbf24; font-size: 0.6rem; font-weight: 600; }
 
-/* Analytics strip: empty cells take no space; the strip goes when all are empty */
-.cc-analytics-inline .cmd-analytics-cell.cc-ac-empty { display: none; }
-.cmd-analytics-strip.cc-analytics-inline:not(:has(.cmd-analytics-cell:not(.cc-ac-empty))) { display: none; }
 
 /* chart.html — the chart panel fills the window */
 body.cc-popout { background: var(--bg-primary, #0b0e14); }
@@ -5992,7 +5989,6 @@ button.sigv-row:hover { background: var(--bg-elevated); }
 .cmd-col-center.cc-chart-collapsed .cc-chart-panel { flex: 0 0 auto; }
 .cmd-col-center.cc-chart-collapsed .cc-chart-body,
 .cmd-col-center.cc-chart-collapsed .cc-details,
-.cmd-col-center.cc-chart-collapsed .cc-analytics-inline { display: none; }
 
 .cmd-col-center.cc-chain-collapsed .dash-chain-panel { flex: 0 0 auto; min-height: 0; }
 .cmd-col-center.cc-chain-collapsed #chainBody,
@@ -6031,10 +6027,34 @@ button.sigv-row:hover { background: var(--bg-elevated); }
 .cc-chip:disabled, .cc-chip.na { opacity: 0.35; cursor: default; }
 .cc-drawer-btn { flex-shrink: 0; }
 
-/* Status chips: short labels ("1h 5/12 ▲", full text in the title), wrap — never clipped */
-.cc-status { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.3rem; flex: 1 1 auto; min-width: 0; }
-.cc-status-chips .lv-chips { flex-wrap: wrap; gap: 3px; margin: 0; }
-.cc-status-chips .lv-chip  { font-size: 0.58rem; padding: 0.04rem 0.32rem; cursor: default; }
+/* Row 2: cloud block | ATR gauge | Saty | γ flip | implied | P/C | PM — always its own
+   full-width line, never wraps; low-priority chips move into "…" (dashboard.js) */
+.cc-status { display: flex; flex-wrap: nowrap; align-items: center; gap: 0.25rem; order: 10;
+             flex: 1 1 100%; min-width: 0; }
+.cc-status-chips { flex: 0 0 auto; min-width: 0; }
+.cc-status-chips .lv-chips { flex-wrap: nowrap; gap: 0.25rem; margin: 0; align-items: center; }
+.cc-status.cc-status-wrap, .cc-status.cc-status-wrap .lv-chips { flex-wrap: wrap; row-gap: 0.2rem; }
+.cc-status.cc-status-wrap .cc-status-chips { flex: 1 1 auto; }
+.cc-status .lv-chip  { font-size: 0.56rem; padding: 0.04rem 0.32rem; cursor: default; white-space: nowrap; flex-shrink: 0;
+                       line-height: 1.35; }
+.cc-status .cc-dr, .cc-status .cc-rip { flex-shrink: 0; }
+/* compact row-2 spacing (same content, tighter padding) */
+.cc-status .cc-rip-lbl  { padding: 0.16rem 0.28rem; }
+.cc-status .cc-rip-cell { padding: 0.16rem 0.3rem; }
+.cc-status .cc-rip-mtf  { padding: 0 0.3rem; }
+.cc-status .cc-dr { padding: 0.06rem 0.3rem; gap: 0.25rem; font-size: 0.56rem; }
+.cc-status .cc-rip { font-size: 0.56rem; }
+.cc-saty-sep { padding: 0 0.25rem; }
+.cc-status .cc-dr-bar { width: 26px; }
+.cc-ac-chip { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.cc-gex-chip.cc-gex-pos { color: #4ade80; border-color: rgba(34, 197, 94, 0.35); }
+.cc-gex-chip.cc-gex-neg { color: #f87171; border-color: rgba(239, 68, 68, 0.35); }
+.cc-basis-note { flex-shrink: 0; font-size: 0.55rem; color: #fbbf24; white-space: nowrap; cursor: default; }
+.cc-ovf-wrap { position: relative; flex: 0 0 auto; margin-left: auto; }
+.cc-ovf-btn { padding: 0.02rem 0.3rem; line-height: 1.2; }
+.cc-ovf-pop { display: flex; flex-direction: column; align-items: flex-start; gap: 0.3rem; min-width: 0; }
+.cc-ovf-pop[hidden] { display: none; }
+.cc-ovf-pop .lv-chip, .cc-ovf-pop .cc-pm-chip { font-size: 0.62rem; }
 .cc-pm-chip { display: inline-flex; align-items: center; gap: 0.2rem; flex-shrink: 0; font-size: 0.56rem; color: var(--text-muted); }
 .cc-pm-chip .cmd-mtf-badge { font-size: 0.54rem; padding: 0.04rem 0.25rem; }
 
@@ -6053,11 +6073,6 @@ button.sigv-row:hover { background: var(--bg-elevated); }
 .cc-collapse-btn:hover { color: var(--text-secondary); border-color: var(--text-muted); }
 .dash-chain-panel .dash-panel-header .cc-collapse-btn { margin-left: 0.35rem; }
 
-/* Analytics strip folded into one slim row under the chart header */
-.cmd-analytics-strip.cc-analytics-inline { height: auto; min-height: 0; border-top: none; border-bottom: 1px solid var(--border); }
-.cc-analytics-inline .cmd-analytics-cell { flex-direction: row; align-items: baseline; gap: 0.35rem; padding: 0.1rem 0.45rem; min-width: 0; }
-.cc-analytics-inline .cmd-ac-label { font-size: 0.5rem; flex-shrink: 0; }
-.cc-analytics-inline .cmd-ac-value { font-size: 0.62rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ATR / structural levels drawer (Levels ▾) */
 .cc-details { flex-shrink: 0; max-height: 40%; overflow-y: auto; border-bottom: 1px solid var(--border); }

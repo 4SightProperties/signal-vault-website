@@ -7,7 +7,7 @@
   <title>Signal Vault — Command Center</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="stylesheet" href="css/style.css">
-  <link rel="stylesheet" href="css/dashboard.css?v=20261215c">
+  <link rel="stylesheet" href="css/dashboard.css?v=20261215h">
 </head>
 <body>
 
@@ -205,10 +205,22 @@
           <button type="button" class="cc-chip" data-tf="1d">Daily</button>
         </div>
         <div class="cc-vix" id="chartVixReadout" aria-label="VIX readout (display only)"></div>
+        <!-- Row 2 (full width, one line): cloud block | ATR gauge | Saty (chart.js) | γ flip |
+             implied | P/C | PM bias (dashboard.js, from /api/analytics + /api/gex + levels).
+             Narrow widths: P/C, then implied, then PM move into the "…" popover (never wraps). -->
         <div class="cc-status" id="chartStatus">
           <div class="cc-status-chips" id="chartStatusChips"></div>
-          <span class="cc-pm-chip" title="Premarket range break"><span class="cc-pm-lbl">PM</span>
+          <span class="lv-chip cc-ac-chip cc-gex-chip" id="ccGexChip" data-ovf="4" hidden></span>
+          <span class="lv-chip cc-ac-chip" id="ccImpliedChip" data-ovf="2" hidden></span>
+          <span class="lv-chip cc-ac-chip" id="ccIvChip" data-ovf="2" hidden></span>
+          <span class="lv-chip cc-ac-chip" id="ccPcChip" data-ovf="1" hidden></span>
+          <span class="cc-pm-chip" id="ccPmChip" data-ovf="3" title="Premarket range break"><span class="cc-pm-lbl">PM</span>
             <span class="cmd-mtf-badge blocked" id="mtfBadgePm">—</span></span>
+          <span class="cc-ovf-wrap">
+            <button type="button" class="cc-chip cc-ovf-btn" id="ccOverflowBtn" hidden aria-expanded="false"
+                    aria-controls="ccOverflowPop" title="More header chips">…</button>
+            <div class="cc-lv-pop cc-ovf-pop" id="ccOverflowPop" hidden role="dialog" aria-label="More header chips"></div>
+          </span>
         </div>
         <div class="cc-chip-group" id="chartLowerChips" role="group" aria-label="Lower pane">
           <button type="button" class="cc-chip cc-ov" data-lower="vol" title="Lower pane: volume">Volume</button>
@@ -240,25 +252,6 @@
                 title="Open the chart in its own window (follows this cockpit's ticker)">⧉</button>
         <button type="button" class="cc-collapse-btn" id="chartCollapseBtn" aria-expanded="true"
                 title="Collapse chart">▾</button>
-      </div>
-      <!-- Analytics strip — wired to /api/analytics on ticker focus (inline in chart header) -->
-      <div class="cmd-analytics-strip cc-analytics-inline">
-        <div class="cmd-analytics-cell" id="acCellIvRank">
-          <div class="cmd-ac-label">IV Rank</div>
-          <div class="cmd-ac-value" id="acIvRank" style="color:var(--text-muted)">— awaiting —</div>
-        </div>
-        <div class="cmd-analytics-cell" id="acCellImpliedMove">
-          <div class="cmd-ac-label">Implied Move</div>
-          <div class="cmd-ac-value" id="acImpliedMove" style="color:var(--text-muted)">—</div>
-        </div>
-        <div class="cmd-analytics-cell" id="acCellGexFlip">
-          <div class="cmd-ac-label">GEX Flip</div>
-          <div class="cmd-ac-value" id="acGexFlip" style="color:var(--text-muted)">—</div>
-        </div>
-        <div class="cmd-analytics-cell" id="acCellPcFlow">
-          <div class="cmd-ac-label">P/C Flow</div>
-          <div class="cmd-ac-value" id="acPcFlow" style="color:var(--text-muted)">—</div>
-        </div>
       </div>
       <!-- Watchlist-derived ATR / structural levels — collapsible under the chart header -->
       <div class="cc-details" id="chartDetails" hidden>
@@ -597,7 +590,7 @@
 <script src="js/grid.js?v=20261112b"></script>
 <!-- TradingView Lightweight Charts — version pinned; attribution logo stays on (license) -->
 <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.4.0/dist/lightweight-charts.standalone.production.js"></script>
-<script src="js/chart.js?v=20261215d"></script>
-<script src="js/dashboard.js?v=20261215c"></script>
+<script src="js/chart.js?v=20261215g"></script>
+<script src="js/dashboard.js?v=20261215g"></script>
 </body>
 </html>

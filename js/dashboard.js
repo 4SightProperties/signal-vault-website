@@ -166,7 +166,7 @@
   let focusGexCache        = null;  // /api/gex result for focused ticker (admin)
   // Analytics GEX FLIP cell: flip from /api/levels (same value the chart draws) +
   // admin/elite terrain line from /api/gex. Two async sources → one renderer.
-  let _gexCell = { levelsLoaded: false, flip: null, terrainHtml: null, terrainStale: false };
+  let _gexCell = { levelsLoaded: false, flip: null, terrain: null, terrainStale: false };
   let matrixProjCache      = null;  // {levels, projResults} — for qty-only rerenders
   let payoutCurveCache     = null;  // range-mode response — for qty/as-of rerenders
   let chainAtr             = null;  // Wilder EWM ATR14 from _sr_atr_context at chain load
@@ -453,6 +453,7 @@
     positionsTimer   = setInterval(loadPositions,    5_000);
     setupCenterPanel();
     setupCockpitChart();
+    _setupStatusOverflow();
     _initTooltip();
     setupConsoleHandlers();
     // Projection grid (js/grid.js) authenticates through this file's own apiPost.
@@ -2205,86 +2206,68 @@
     }
   }
 
-  // ── Analytics strip — fetches /api/analytics on ticker focus ─────────────
-
-  // Empty cells ("—", "— awaiting —", "— no history —", "γ flip —") take no space; the
-  // strip itself disappears when every cell is empty (CSS :has).
-  const _AC_EMPTY = new Set(['—', '— awaiting —', '— no history —', 'γ flip —']);
-  function _acMarkEmpty(cellId, valueEl) {
-    const cellEl = document.getElementById(cellId);
-    if (cellEl && valueEl) cellEl.classList.toggle('cc-ac-empty', _AC_EMPTY.has(valueEl.textContent.trim()));
+  // ── Header analytics chips — /api/analytics on ticker focus ──────────────
+  // Compact chips in the chart header's row 2 (the old analytics strip under the header
+  // is gone): "Implied ±x%", "P/C <x>× <label>", "IV rank" (only if it ever has data),
+  // and the γ flip chip (_renderGexCell). An empty chip is hidden, never shows "—".
+  function _setHdrChip(id, text, title, opts) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const o = opts || {};
+    el.hidden = !text;
+    el.textContent = text || '';
+    el.title = text ? (title || '') : '';
+    el.classList.toggle('lv-stale', !!(text && o.stale));
+    _fitStatusRow();
   }
 
-  function _setAcCell(valueId, cellId, cellData, formatFn) {
-    _setAcCellInner(valueId, cellId, cellData, formatFn);
-    _acMarkEmpty(cellId, document.getElementById(valueId));
-  }
-
-  function _setAcCellInner(valueId, cellId, cellData, formatFn) {
-    const valueEl = document.getElementById(valueId);
-    const cellEl  = document.getElementById(cellId);
-    if (!valueEl) return;
-
-    const state = cellData && cellData.state;
-    if (!cellData || state === 'error') {
-      valueEl.textContent = '—';
-      valueEl.style.color = 'var(--text-muted)';
-      if (cellEl) cellEl.classList.remove('stale');
-      return;
-    }
-    if (state === 'empty') {
-      valueEl.textContent = cellData._emptyLabel || '— awaiting —';
-      valueEl.style.color = 'var(--text-muted)';
-      if (cellEl) cellEl.classList.remove('stale');
-      return;
-    }
-    valueEl.textContent = formatFn(cellData.value);
-    valueEl.style.color = '';
-    if (cellEl) cellEl.classList.toggle('stale', state === 'stale');
+  function _acState(cell) { return cell && cell.state ? cell.state : (cell ? 'ok' : 'error'); }
+  function _acHasValue(cell) {
+    const st = _acState(cell);
+    return !!(cell && cell.value != null && st !== 'empty' && st !== 'error');
   }
 
   function _resetAnalyticsCells() {
-    _gexCell = { levelsLoaded: false, flip: null, terrainHtml: null, terrainStale: false };
-    const ids = ['acIvRank', 'acImpliedMove', 'acGexFlip', 'acPcFlow'];
-    ids.forEach(id => {
-      const el = document.getElementById(id);
-      if (el) { el.textContent = '···'; el.style.color = 'var(--text-muted)'; }
-    });
-    ['acCellIvRank', 'acCellImpliedMove', 'acCellGexFlip', 'acCellPcFlow'].forEach(id => {
-      const el = document.getElementById(id);
-      if (el) el.classList.remove('stale', 'cc-ac-empty');
-    });
+    _gexCell = { levelsLoaded: false, flip: null, terrain: null, terrainStale: false };
+    ['ccImpliedChip', 'ccIvChip', 'ccPcChip', 'ccGexChip'].forEach(id => _setHdrChip(id, ''));
   }
 
   async function loadAnalytics(ticker) {
     _resetAnalyticsCells();
     // Re-focus of the same ticker: the chart keeps its levels, so re-apply the flip now.
     if (window.CockpitChart) _gexFlipFromLevels(window.CockpitChart.currentLevels());
+    // GEX terrain (regime + walls) — admin / elite only
+    if (isElite || isAdmin) loadGexFlipCell(ticker).catch(() => {});
     try {
       const data = await apiFetch(`/api/analytics?ticker=${encodeURIComponent(ticker)}`);
-      if (!data) return;
+      if (!data || ticker !== focusedTicker) return;
 
-      // IV Rank — always empty (no 52-week history); label it honestly
-      const ivCell = data.iv_rank || {};
-      ivCell._emptyLabel = '— no history —';
-      _setAcCell('acIvRank', 'acCellIvRank', ivCell, () => '— no history —');
+      // IV Rank — no 52-week history yet, so normally empty (hidden); shown if it ever has data
+      const iv = data.iv_rank;
+      let ivText = '';
+      if (_acHasValue(iv)) {
+        const v = typeof iv.value === 'object' ? (iv.value.rank ?? iv.value.value) : iv.value;
+        if (v != null) ivText = `IV rank ${v}`;
+      }
+      _setHdrChip('ccIvChip', ivText, 'IV rank (52-week)', { stale: _acState(iv) === 'stale' });
 
-      // Implied Move
-      _setAcCell('acImpliedMove', 'acCellImpliedMove', data.implied_move, v =>
-        v && v.pct != null ? `±${v.pct.toFixed(1)}%` : '—'
-      );
+      const im = data.implied_move;
+      const imv = _acHasValue(im) ? im.value : null;
+      _setHdrChip('ccImpliedChip', imv && imv.pct != null ? `Implied ±${imv.pct.toFixed(1)}%` : '',
+        'Implied move (options-implied, /api/analytics)' + (_acState(im) === 'stale' ? ' — stale' : ''),
+        { stale: _acState(im) === 'stale' });
 
-      // GEX stat row — admin only
-      if (isElite || isAdmin) loadGexFlipCell(ticker).catch(() => {});
-
-      // P/C Flow
-      _setAcCell('acPcFlow', 'acCellPcFlow', data.pc_flow, v => {
-        if (!v || v.ratio == null) return '—';
-        const label = v.direction === 'call-heavy' ? 'calls' : v.direction === 'put-heavy' ? 'puts' : 'neutral';
-        return `${v.ratio}× ${label}`;
-      });
+      const pc = data.pc_flow;
+      const pcv = _acHasValue(pc) ? pc.value : null;
+      let pcText = '';
+      if (pcv && pcv.ratio != null) {
+        const label = pcv.direction === 'call-heavy' ? 'calls' : pcv.direction === 'put-heavy' ? 'puts' : 'neutral';
+        pcText = `P/C ${pcv.ratio}× ${label}`;
+      }
+      _setHdrChip('ccPcChip', pcText, 'Put/call flow ratio (/api/analytics)' + (_acState(pc) === 'stale' ? ' — stale' : ''),
+        { stale: _acState(pc) === 'stale' });
     } catch (_) {
-      // Silent fail — cells stay as reset (···)
+      // Silent fail — chips stay hidden
     }
   }
 
@@ -9152,84 +9135,139 @@
       const f = levels.find(l => l && l.id === 'gex_gamma_flip');
       const price = f ? parseFloat(f.price) : NaN;
       _gexCell.levelsLoaded = true;
-      _gexCell.flip = Number.isFinite(price) ? { price, stale: !!f.stale } : null;
+      _gexCell.flip = Number.isFinite(price) ? { price, stale: !!f.stale, state: f.state || null } : null;
       _renderGexCell();
     } catch (e) {
-      console.warn('[chart] GEX flip cell update failed:', e && e.message ? e.message : e);
+      console.warn('[chart] GEX flip chip update failed:', e && e.message ? e.message : e);
     }
   }
 
+  // "γ flip ▲ 271.50 · POS-γ" — ▲/▼ = price above / below the flip (from /api/levels);
+  // regime + walls/magnet with distances from /api/gex (admin / elite) in the tooltip.
   function _renderGexCell() {
-    const valueEl = document.getElementById('acGexFlip');
-    const cellEl  = document.getElementById('acCellGexFlip');
-    if (!valueEl) return;
-    const f = _gexCell.flip;
-    if (!_gexCell.levelsLoaded && !_gexCell.terrainHtml) return;   // still '···'
-    let flipHtml;
+    const el = document.getElementById('ccGexChip');
+    if (!el) return;
+    const f = _gexCell.flip, g = _gexCell.terrain;
+    if (!f && !g) { _setHdrChip('ccGexChip', ''); return; }
+    const arrow = f && f.state === 'above' ? '▲ ' : f && f.state === 'below' ? '▼ ' : '';
+    const regime = g ? (g.regime === 'POS-gamma' ? 'POS-γ' : g.regime === 'NEG-gamma' ? 'NEG-γ' : '') : '';
+    const text = `γ flip ${f ? arrow + fmtPrice(f.price) : '—'}` + (regime ? ` · ${regime}` : '');
+    const tip = [];
     if (f) {
-      flipHtml = `<span class="gex-ac-flip${f.stale ? ' stale' : ''}">γ flip ${_esc(fmtPrice(f.price))}` +
-        `${f.stale ? '<span class="gex-ac-stale"> · stale</span>' : ''}</span>`;
-    } else {
-      flipHtml = `<span class="gex-ac-flip na">${_gexCell.levelsLoaded ? 'γ flip —' : 'γ flip ···'}</span>`;
+      tip.push(`Gamma flip ${fmtPrice(f.price)}` +
+        (f.state === 'above' ? ': price above' : f.state === 'below' ? ': price below' : '') + (f.stale ? ' (stale)' : ''));
     }
-    valueEl.innerHTML = flipHtml + (_gexCell.terrainHtml || '');
-    valueEl.style.color = '';
-    if (cellEl) cellEl.classList.toggle('stale', !!(f && f.stale) || _gexCell.terrainStale);
-    _acMarkEmpty('acCellGexFlip', valueEl);
+    if (g) {
+      tip.push(g.regime === 'POS-gamma' ? 'POS-γ pin' : g.regime === 'NEG-gamma' ? 'NEG-γ amplify' : 'regime —');
+      tip.push(`Put wall ${g.pw} · Magnet ${g.mag} · Call wall ${g.cw} · net γ ${g.ng}`);
+      if (_gexCell.terrainStale) tip.push('exposure data stale');
+    }
+    tip.push('Dealer positioning, not a signal');
+    _setHdrChip('ccGexChip', text, tip.join('\n'), { stale: !!(f && f.stale) || _gexCell.terrainStale });
+    el.classList.toggle('cc-gex-neg', regime === 'NEG-γ');
+    el.classList.toggle('cc-gex-pos', regime === 'POS-γ');
   }
 
   async function loadGexFlipCell(ticker) {
-    const valueEl = document.getElementById('acGexFlip');
-    if (!valueEl) return;
-
     if (!ticker) {
-      _gexCell.terrainHtml = null; _gexCell.terrainStale = false;
+      _gexCell.terrain = null; _gexCell.terrainStale = false;
       _renderGexCell();
       return;
     }
-
     try {
       const gex = await apiFetch(`/api/gex?ticker=${encodeURIComponent(ticker)}`);
       if (ticker !== focusedTicker) return;
       focusGexCache = (gex && gex.available) ? gex : null;
-
       if (!gex || !gex.available) {
-        _gexCell.terrainHtml = null; _gexCell.terrainStale = false;
+        _gexCell.terrain = null; _gexCell.terrainStale = false;
         _renderGexCell();
         return;
       }
-
-      const regime = gex.regime;
-      const regimeCls  = regime === 'POS-gamma' ? 'pos' : regime === 'NEG-gamma' ? 'neg' : '';
-      const regimeText = regime === 'POS-gamma' ? 'POS-γ pin'
-                       : regime === 'NEG-gamma' ? 'NEG-γ amplify'
-                       : '—';
-
       const fmtLvl = (price, distPct) => {
         if (price == null) return '—';
-        const d = distPct != null
-          ? `(${distPct >= 0 ? '+' : ''}${distPct.toFixed(1)}%)`
-          : '';
+        const d = distPct != null ? ` (${distPct >= 0 ? '+' : ''}${distPct.toFixed(1)}%)` : '';
         return `$${price.toFixed(0)}${d}`;
       };
-
-      const pw  = fmtLvl(gex.put_wall,     gex.dist_to_put_wall_pct);
-      const mag = fmtLvl(gex.gamma_magnet, gex.dist_to_magnet_pct);
-      const cw  = fmtLvl(gex.call_wall,    gex.dist_to_call_wall_pct);
-      const ng  = gex.net_gex_dir != null
-        ? (gex.net_gex_dir >= 0 ? '+' : '') + gex.net_gex_dir.toFixed(1)
-        : '—';
-
-      _gexCell.terrainHtml =
-        `<span class="gex-ac-regime gex-ac-regime-${regimeCls}">${regimeText}</span>` +
-        `<span class="gex-ac-levels">PW ${pw} · MG ${mag} · CW ${cw} · γ${ng}</span>`;
+      _gexCell.terrain = {
+        regime: gex.regime,
+        pw: fmtLvl(gex.put_wall, gex.dist_to_put_wall_pct),
+        mag: fmtLvl(gex.gamma_magnet, gex.dist_to_magnet_pct),
+        cw: fmtLvl(gex.call_wall, gex.dist_to_call_wall_pct),
+        ng: gex.net_gex_dir != null ? (gex.net_gex_dir >= 0 ? '+' : '') + gex.net_gex_dir.toFixed(1) : '—',
+      };
       _gexCell.terrainStale = !!gex.stale_exposure;
       _renderGexCell();
-
     } catch (_) {
-      _gexCell.terrainHtml = null; _gexCell.terrainStale = false;
+      _gexCell.terrain = null; _gexCell.terrainStale = false;
       _renderGexCell();
     }
+  }
+
+  // ── Header row 2 overflow ──────────────────────────────────────────────────
+  // Row 2 never wraps: when it is wider than the header, the lowest-priority chips move
+  // into the "…" popover — P/C first, then implied (+ IV rank), then PM bias — and come
+  // back when there is room. Chips keep their ids, so updates land wherever they are.
+  let _fitQueued = false;
+  function _fitStatusRow() {
+    if (_fitQueued) return;
+    _fitQueued = true;
+    setTimeout(() => { _fitQueued = false; _fitStatusRowNow(); }, 0);   // not rAF: paused in background tabs
+  }
+  function _fitStatusRowNow() {
+    const row = document.getElementById('chartStatus');
+    const pop = document.getElementById('ccOverflowPop');
+    const btn = document.getElementById('ccOverflowBtn');
+    const wrap = btn && btn.parentElement;
+    if (!row || !pop || !btn || !wrap) return;
+    const order = ['ccGexChip', 'ccImpliedChip', 'ccIvChip', 'ccPcChip', 'ccPmChip'];
+    const els = order.map(id => document.getElementById(id)).filter(Boolean);
+    for (const el of els) row.insertBefore(el, wrap);              // everything back inline, in order
+    btn.hidden = true;
+    row.classList.remove('cc-status-wrap');
+    const fits = () => row.scrollWidth <= row.clientWidth + 1;
+    // data-ovf: 1 P/C · 2 implied/IV · 3 PM · 4 γ flip (only when the first three are not enough)
+    for (const g of [1, 2, 3, 4]) {
+      if (fits()) break;
+      btn.hidden = false;                                          // the "…" needs room too
+      els.filter(el => +el.dataset.ovf === g).forEach(el => pop.appendChild(el));
+    }
+    // Last resort (narrow column, cloud + ATR + Saty alone wider than the row): wrap rather than clip.
+    if (!fits()) row.classList.add('cc-status-wrap');
+    btn.hidden = !pop.querySelector('[data-ovf]:not([hidden])');
+    if (btn.hidden) { pop.hidden = true; btn.setAttribute('aria-expanded', 'false'); }
+  }
+  function _setupStatusOverflow() {
+    const row = document.getElementById('chartStatus');
+    const pop = document.getElementById('ccOverflowPop');
+    const btn = document.getElementById('ccOverflowBtn');
+    if (!row || !pop || !btn) return;
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const open = pop.hidden;
+      pop.hidden = !open;
+      btn.setAttribute('aria-expanded', String(open));
+      if (open) {
+        const r = btn.getBoundingClientRect();
+        pop.style.top = `${Math.round(r.bottom + 4)}px`;
+        pop.style.left = `${Math.round(Math.max(4, r.right - pop.offsetWidth))}px`;
+      }
+    });
+    document.addEventListener('click', (e) => {
+      if (!pop.hidden && !pop.contains(e.target) && e.target !== btn) {
+        pop.hidden = true; btn.setAttribute('aria-expanded', 'false');
+      }
+    });
+    if (window.ResizeObserver) new ResizeObserver(_fitStatusRow).observe(row);
+    const chips = document.getElementById('chartStatusChips');
+    if (chips && window.MutationObserver) {
+      new MutationObserver(_fitStatusRow).observe(chips, { childList: true, subtree: true, characterData: true });
+    }
+    const pm = document.getElementById('mtfBadgePm');
+    if (pm && window.MutationObserver) {
+      new MutationObserver(_fitStatusRow).observe(pm, { childList: true, subtree: true, characterData: true });
+    }
+    window.addEventListener("resize", _fitStatusRow);   // ResizeObserver waits for a rendered frame
+    _fitStatusRow();
   }
 
   // ── Universe screener (authenticated members) ────────────────────────────
@@ -10499,8 +10537,12 @@
       if (xwFeed.length > XW_FEED_MAX) xwFeed.length = XW_FEED_MAX;
       if (xwPanelOpen && xwTab === 'crossings') _xwRenderFeed();
     } else if (msg.type === 'watch_fired' && msg.event) {
-      _xwToast(msg.event);
-      _xwAddFire(msg.event);
+      // Dedupe by event id, the same rule as the badge (_xwAddFire): a repeated delivery
+      // (ws reconnect, a fire already loaded from /api/watches/events) neither toasts nor counts.
+      const ev = msg.event;
+      const dup = ev.id != null && xwFires.some(e => e.id === ev.id);
+      if (!dup) _xwToast(ev);
+      _xwAddFire(ev);
       xwLoadWatches();
     }
   }
