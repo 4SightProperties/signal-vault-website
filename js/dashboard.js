@@ -564,6 +564,9 @@
       else if (msg.type === 'crossing' || msg.type === 'watch_fired') {
         xwOnWsMessage(msg);
       }
+      else if (msg.type === 'header_tick') {
+        if (window.HeaderCells) window.HeaderCells.onTick(msg);
+      }
       // ping — no action needed (WS heartbeat only)
     };
 
@@ -969,176 +972,30 @@
     loadIndexLevels();
   }
 
-  // ── Index proximity strip — admin-only ────────────────────────────────────
+  // ── Header market cells (SPY / QQQ / VIX) — all subscribers, display only ──────
+  // Slow context (series, clouds, MTF/GEX levels) on the regime cadence; live prices
+  // arrive over the ws as {type:"header_tick"} (see js/header-cells.js).
 
   async function loadIndexLevels() {
-    if (!isAdmin) return;
-
     const strip  = document.getElementById('idxStrip');
     const pnlCell = document.getElementById('rcCellPnl');
-    if (!strip) return;
+    if (!strip || !window.HeaderCells) return;
 
     try {
-      const data = await apiFetch('/api/index-levels');
+      const data = await apiFetch('/api/header-cells');
       // Show strip and hand the flex-grow role to it.
       strip.style.display = 'flex';
       if (pnlCell) pnlCell.classList.remove('cmd-rc-grow');
-
-      const tickers = data.tickers || [];
-      tickers.forEach(t => {
-        const cell = strip.querySelector(`.idx-cell[data-idx="${t.ticker}"]`);
-        if (cell) _renderIdxCell(cell, t);
-      });
+      window.HeaderCells.setData(data);
     } catch (err) {
       if (err.status === 403) {
-        // Non-admin: hide strip, restore flex-grow to P/L cell.
+        // No subscription: hide strip, restore flex-grow to P/L cell.
         strip.style.display = 'none';
         if (pnlCell) pnlCell.classList.add('cmd-rc-grow');
       } else {
         console.error('loadIndexLevels:', err);
       }
     }
-  }
-
-  function _renderIdxCell(cell, t) {
-    const barEl   = cell.querySelector('.idx-bar');
-    const pxEl    = cell.querySelector('.idx-px');
-    const stateEl = cell.querySelector('.idx-state');
-    const fillEl  = cell.querySelector('.idx-fill');
-    const markEl  = cell.querySelector('.idx-mark');
-    const ghostEl = cell.querySelector('.idx-ghost');
-    const capL    = cell.querySelector('.idx-cap-l');
-    const capR    = cell.querySelector('.idx-cap-r');
-    const supEl   = cell.querySelector('.idx-sup');
-    const resEl   = cell.querySelector('.idx-res');
-
-    // Reset — pxEl first so a null barEl throw doesn't leave a stale price visible
-    pxEl.textContent      = '—';
-    stateEl.textContent   = '—';
-    stateEl.className     = 'idx-state';
-    fillEl.className      = 'idx-fill';
-    fillEl.style.left     = '';
-    fillEl.style.width    = '0';
-    markEl.style.display  = 'none';
-    ghostEl.style.display = 'none';
-    capL.className        = 'idx-cap idx-cap-l';
-    capL.style.left       = '';
-    capL.style.width      = '';
-    capL.style.transform  = '';
-    capL.style.display    = '';
-    capR.className        = 'idx-cap idx-cap-r';
-    capR.style.left       = '';
-    capR.style.width      = '';
-    capR.style.transform  = '';
-    capR.style.display    = '';
-    supEl.className       = 'idx-sup';
-    supEl.textContent     = '—';
-    resEl.className       = 'idx-res';
-    resEl.textContent     = '—';
-    if (barEl) barEl.className = 'idx-bar';
-
-    if (!t.available) return;
-
-    const pfx    = t.ticker === 'VIX' ? '' : '$';
-    const hasSup = t.support    != null;
-    const hasRes = t.resistance != null;
-
-    if (t.price != null) pxEl.textContent = pfx + t.price.toFixed(2);
-
-    if (!hasSup) capL.style.display = 'none';
-    if (!hasRes) capR.style.display = 'none';
-
-    // Labels: support shows low (or low–high if zone); resistance shows low
-    if (hasSup) {
-      const s = t.support;
-      supEl.textContent = s.is_zone
-        ? pfx + s.low.toFixed(2) + '–' + s.high.toFixed(2)
-        : pfx + s.low.toFixed(2);
-    }
-    if (hasRes) {
-      resEl.textContent = pfx + t.resistance.low.toFixed(2);
-    }
-
-    // Unified price axis: domain = support.low → resistance.high
-    // Every element (caps, fill, marker) uses x() so coordinate spaces never diverge.
-    const domainLow  = hasSup ? t.support.low    : (hasRes ? t.resistance.low  : null);
-    const domainHigh = hasRes ? t.resistance.high : (hasSup ? t.support.high   : null);
-    const domainSpan = (domainLow != null && domainHigh != null) ? domainHigh - domainLow : 0;
-    const x = p => domainSpan > 0 ? (p - domainLow) / domainSpan * 100 : 50;
-
-    // Fused: price inside a single zone (support === resistance object)
-    const fused = t.in_support_zone && t.in_resistance_zone;
-    if (fused && hasSup) {
-      const z = t.support;
-      if (barEl) barEl.classList.add('idx-bar-fused');
-      // In fused case domainLow=z.low, domainHigh=z.high, so x(z.low)=0 and x(z.high)=100
-      fillEl.style.left  = domainSpan > 0 ? x(z.low)  + '%' : '0%';
-      fillEl.style.width = domainSpan > 0 ? (x(z.high) - x(z.low)) + '%' : '100%';
-      fillEl.classList.add('idx-fill-gray');
-      markEl.style.display = '';
-      markEl.style.left    = Math.min(100, Math.max(0, x(t.price))) + '%';
-      capL.style.display   = 'none';
-      capR.style.display   = 'none';
-      stateEl.textContent  = 'in zone';
-      stateEl.classList.add('idx-state-amber');
-      if (t.next_above != null) ghostEl.style.display = '';
-      return;
-    }
-
-    // Normal: position caps and fill on the unified axis
-    if (hasSup) supEl.classList.add('idx-lbl-green');
-    if (hasRes) resEl.classList.add('idx-lbl-red');
-
-    function applyCap(capEl, bnd) {
-      if (!bnd || !capEl) return;
-      const lx = x(bnd.low);
-      if (bnd.is_zone) {
-        // Area band: left=x(low), width=x(high)-x(low), translucent fill treatment
-        capEl.style.left      = lx + '%';
-        capEl.style.width     = Math.max(0, x(bnd.high) - lx) + '%';
-        capEl.style.transform = '';
-        capEl.classList.add('idx-cap-zone');
-        if (bnd.witnesses > 1) capEl.classList.add('idx-cap-strong');
-      } else {
-        // Line cap: 2px edge centered on x(low) via translateX(-50%)
-        capEl.style.left      = lx + '%';
-        capEl.style.width     = '';   // CSS default: 2px
-        capEl.style.transform = 'translateX(-50%)';
-        if (bnd.witnesses > 1) capEl.classList.add('idx-cap-thick');
-      }
-    }
-
-    if (hasSup) { applyCap(capL, t.support);   capL.classList.add('idx-cap-green'); }
-    if (hasRes) { applyCap(capR, t.resistance); capR.classList.add('idx-cap-red');   }
-
-    // Fill: corridor portion traversed = support.high → price
-    if (hasSup && domainSpan > 0) {
-      const fillLeft  = x(t.support.high);
-      const fillRight = Math.min(100, Math.max(fillLeft, x(t.price)));
-      fillEl.style.left  = Math.max(0, fillLeft) + '%';
-      fillEl.style.width = (fillRight - Math.max(0, fillLeft)) + '%';
-    }
-
-    // Marker at price position on the unified axis
-    if (domainSpan > 0) {
-      markEl.style.display = '';
-      markEl.style.left    = Math.min(100, Math.max(0, x(t.price))) + '%';
-    }
-
-    // State from booleans
-    if (t.in_support_zone) {
-      stateEl.textContent = 'at S';
-      stateEl.classList.add('idx-state-amber');
-      capL.classList.add('idx-cap-green');
-    } else if (t.in_resistance_zone) {
-      stateEl.textContent = 'at R';
-      stateEl.classList.add('idx-state-amber');
-      capR.classList.add('idx-cap-red');
-    } else {
-      stateEl.textContent = 'mid';
-    }
-
-    if (t.next_above != null) ghostEl.style.display = '';
   }
 
   // ── Signals ───────────────────────────────────────────────────────────────
