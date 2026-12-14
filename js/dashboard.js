@@ -258,9 +258,37 @@
   // Entry limit = ask × (1 + slip%), floored to a tick valid under both the penny
   // and non-penny programs ($0.05 below $3, $0.10 at/above). Floor, not round, so
   // the limit never exceeds the cap; never below the ask itself.
+  // Tick table: GET /api/orders/tick-table (tradebot/tradier/ticks.py — the table every
+  // server order path rounds to), loaded once after auth; the literal below is the same
+  // table, used until (or if) the fetch lands.
+  let _tickTable = [{ below: 3.00, tick: 0.05 }, { below: null, tick: 0.10 }];
+  function _tickAt(price) {
+    for (const r of _tickTable) if (r.below == null || price < r.below - 1e-9) return r.tick;
+    return 0.10;
+  }
+  async function _loadTickTable() {
+    try {
+      const r = await apiFetch('/api/orders/tick-table');
+      if (r && Array.isArray(r.table) && r.table.length &&
+          r.table.every(x => x && Number.isFinite(+x.tick) && +x.tick > 0)) _tickTable = r.table;
+    } catch (_) { /* keep the built-in copy of the same table */ }
+  }
+
+  // Readable failed_legs from a modify-bracket response (leg / order id / broker error).
+  function _failedLegsText(res) {
+    const fl = res && Array.isArray(res.failed_legs) ? res.failed_legs : [];
+    return fl.map(f => String(f.leg || '').toUpperCase() + ' leg ' + (f.order_id || '?') +
+                       ': ' + (f.error || 'rejected')).join('; ');
+  }
+  function _modifyErrText(res, fallback) {
+    const base = (res && res.error) || fallback;
+    const fl = _failedLegsText(res);
+    return fl && !String(base).includes(fl) ? base + ' — ' + fl : base;
+  }
+
   function _entryLimitFromAsk(ask, slipPct) {
     const cap  = ask * (1 + slipPct / 100);
-    const tick = cap < 3 ? 0.05 : 0.10;
+    const tick = _tickAt(cap);
     let lim = Math.floor(cap / tick + 1e-9) * tick;
     if (lim < ask) lim = ask;
     return Math.round(lim * 100) / 100;
@@ -428,6 +456,7 @@
         badge.style.display = 'none';
       }
       hideOverlay();
+      _loadTickTable();
     } catch (err) {
       if (String(err).includes('403')) {
         showOverlay('Server: subscriber role not confirmed. Contact support.');
@@ -527,6 +556,7 @@
 
       if (msg.type === 'positions_init' || msg.type === 'positions') {
         renderPositions(msg.data || []);
+        if (window.CockpitProtect) window.CockpitProtect.notePositions(msg.data || []);
       } else if (msg.type === 'forming_bar' || msg.type === 'bars_subscribed' || msg.type === 'error') {
         if (window.CockpitChart) window.CockpitChart.onWsMessage(msg);
         if (msg.type !== 'error') _busPost({ type: 'ws', msg });
@@ -1759,6 +1789,15 @@
       } else {
         console.warn('[chart] chart module not loaded');
       }
+      // Protective stop / TP lines (js/chart-protect.js). Drag is admin-only server-side: the
+      // GET marks legs draggable only for the admin, and preview / commit go through
+      // authorize_trading.
+      if (window.CockpitProtect) {
+        window.CockpitProtect.init({
+          apiFetch, apiPost, esc: _esc,
+          onCommitted: () => { try { _pollOrders(); } catch (_) { /* polled again soon */ } },
+        });
+      }
       document.getElementById('chartCollapseBtn')?.addEventListener('click', () => {
         const col = document.querySelector('.cmd-col-center');
         const collapsed = !!(col && col.classList.contains('cc-chart-collapsed'));
@@ -1916,6 +1955,7 @@
     // MTF row folded into the chart header's cloud chips (/api/levels) — /api/mtf no longer loaded here.
     _centerOverride = { chart: null, chain: null };
     if (window.CockpitChart) window.CockpitChart.setTicker(t);
+    if (window.CockpitProtect) window.CockpitProtect.setTicker(t);
     _busPost({ type: 'focus', ticker: t });
     _updateCenterLayout();
     loadAnalytics(t);
@@ -6894,9 +6934,13 @@
 
           if (!result.ok && result.reason === 'rejected') {
             applyBtn.disabled = false;
-            setApplyStatus(applyStatus, 'Broker rejected both changes. Legs unchanged.', 'error');
-            _t2AddChangelog(consoleEl, 'Modify rejected — broker unchanged');
+            const fl = _failedLegsText(result);
+            setApplyStatus(applyStatus, 'Broker rejected both changes. Legs unchanged.' + (fl ? ' ' + fl : ''), 'error');
+            _t2AddChangelog(consoleEl, 'Modify rejected — broker unchanged' + (fl ? ' (' + fl + ')' : ''));
             return;
+          }
+          if (!result.ok && result.reason === 'partial') {
+            _t2AddChangelog(consoleEl, 'Modify PARTIAL — ' + (_failedLegsText(result) || 'one leg failed'));
           }
 
           setApplyStatus(applyStatus, 'Accepted — verifying with broker…');
@@ -7136,6 +7180,7 @@
         _lastOrdersData = { ok: false, orders: null, fetchedAt: Date.now() };
       } else {
         _lastOrdersData = { ok: true, orders: data.orders || [], fetchedAt: Date.now() };
+        if (window.CockpitProtect) window.CockpitProtect.noteOrders(data.orders || []);
       }
     } catch (err) {
       if (err.status === 403) {
@@ -7378,10 +7423,10 @@
             setStatus(result.message || 'Bracket updated', 'ok');
             _pollOrders();
           } else if (result.reason === 'partial') {
-            setStatus(result.error || 'Partial update — check working orders', 'error');
+            setStatus(_modifyErrText(result, 'Partial update — check working orders'), 'error');
             _pollOrders();
           } else {
-            setStatus('Error: ' + (result.error || 'update failed'), 'error');
+            setStatus('Error: ' + _modifyErrText(result, 'update failed'), 'error');
           }
         } catch (err) {
           const detail = err.data && err.data.detail ? err.data.detail : err.message;
@@ -7533,7 +7578,7 @@
       }
       if (!modResult.ok) {
         _sellNowInFlight.delete(positionId);
-        return _setSellNowState(positionId, { status: 'error', msg: modResult.error || 'Broker rejected modify' });
+        return _setSellNowState(positionId, { status: 'error', msg: _modifyErrText(modResult, 'Broker rejected modify') });
       }
 
       // 5. Confirmation read — 1200ms wait, one retry at 800ms if inconclusive.

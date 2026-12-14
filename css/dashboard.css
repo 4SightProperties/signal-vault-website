@@ -6193,3 +6193,32 @@ button.sigv-row:hover { background: var(--bg-elevated); }
 .xw-chks { flex-wrap: wrap; gap: 0.25rem 0.8rem; }
 .xw-form .xw-pop-act .xw-sub { margin-right: auto; }
 .xw-form [hidden], .xw-pop [hidden] { display: none !important; }
+
+/* ── Protective stop / TP lines (js/chart-protect.js, Phase 5) ─────────────────────────── */
+.cp-tags { position: absolute; top: 6px; right: 70px; z-index: 4; display: flex; flex-direction: column;
+           align-items: flex-end; gap: 3px; pointer-events: auto; max-width: 60%; }
+.cp-tags[hidden] { display: none; }
+.cp-tag { font: 600 10px system-ui, -apple-system, Segoe UI, sans-serif; padding: 2px 6px; border-radius: 3px;
+          background: rgba(11,14,20,0.88); border: 1px solid rgba(148,163,184,0.35); color: #cbd5e1;
+          white-space: nowrap; cursor: help; }
+.cp-tag-stop { border-color: rgba(239,68,68,0.7); color: #fca5a5; }
+.cp-tag-tp   { border-color: rgba(34,197,94,0.7); color: #86efac; }
+.cp-tag-bot  { opacity: 0.6; border-style: dashed; }
+.cp-tag-err  { border-color: rgba(245,158,11,0.7); color: #fcd34d; }
+.cp-drag-label { position: absolute; z-index: 5; pointer-events: none; display: flex; flex-direction: column;
+                 gap: 1px; padding: 4px 7px; border-radius: 4px; background: rgba(11,14,20,0.94);
+                 border: 1px solid #fbbf24; color: #e5e7eb; font: 11px system-ui, -apple-system, Segoe UI, sans-serif; }
+.cp-drag-label[hidden] { display: none; }
+.cp-drag-label b { color: #fbbf24; font-weight: 700; }
+.cp-drag-label em { font-style: normal; color: #94a3b8; font-size: 10px; }
+.cp-modal .dash-modal-card { max-width: 440px; }
+.cp-mrow { display: grid; grid-template-columns: 130px 1fr; column-gap: 10px; align-items: baseline; padding: 3px 0; }
+.cp-mrow span { color: var(--text-muted, #94a3b8); font-size: 0.8rem; }
+.cp-mrow b { font-variant-numeric: tabular-nums; }
+.cp-mrow small { grid-column: 2; color: var(--text-muted, #94a3b8); font-size: 0.72rem; }
+.cp-neg { color: var(--danger, #ef4444); }
+.cp-pos { color: var(--accent, #22c55e); }
+.cp-refusal { margin: 8px 0 4px; padding: 6px 8px; border-radius: 4px; background: rgba(239,68,68,0.10);
+              border: 1px solid rgba(239,68,68,0.45); color: #fca5a5; font-size: 0.8rem; }
+.cp-mnote { margin-top: 8px; color: var(--text-muted, #94a3b8); font-size: 0.72rem; line-height: 1.35; }
+.cp-modal .dash-modal-btn:disabled { opacity: 0.38; cursor: not-allowed; filter: grayscale(0.6); }

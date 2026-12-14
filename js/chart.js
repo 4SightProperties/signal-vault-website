@@ -695,7 +695,9 @@
   }
 
   // ── @ price ─────────────────────────────────────────────────────────────────
+  let suppressClickUntil = 0;   // chart-protect.js: a line grab / drag never sets "@ price"
   function _onChartClick(param) {
+    if (Date.now() < suppressClickUntil) return;
     if (!param || !param.point || !ticker || !payload || !candles) return;
     if (param.paneIndex != null && param.paneIndex !== 0) return;     // lower pane clicks don't set it
     const p = candles.coordinateToPrice(param.point.y);
@@ -1773,6 +1775,12 @@
     // "@ price": number sets the line (and fires onAtPrice if it changed); null clears.
     setAtPrice: _safe(function (p) { _setAtPrice(p, true); }, 'setAtPrice'),
     atPrice() { return atPrice; },
+
+    // Chart internals for js/chart-protect.js (protective stop / TP lines): the LWC chart, the
+    // candle series the lines live on, and the host element. null until the chart exists.
+    _lwc() { return chart && candles ? { chart, candles, host: _el('cockpitChart') } : null; },
+    // chart-protect.js: ignore chart clicks for `ms` (a drag ends with a click on the pane).
+    suppressClick(ms) { suppressClickUntil = Date.now() + (Number(ms) || 0); },
 
     // Read-only state snapshot for the dev harness regression check (dev/harness-check.js).
     _debug() {
