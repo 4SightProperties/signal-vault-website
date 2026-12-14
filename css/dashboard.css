@@ -6088,19 +6088,33 @@ button.sigv-row:hover { background: var(--bg-elevated); }
 
 
 /* ── Crossings feed + watches (Phase 4) ─────────────────────────────────── */
-.xw-toggle { display: flex; gap: 0.25rem; margin-right: 0.6rem; }
-.xw-toggle[hidden], .xw-groups[hidden] { display: none !important; }
-.xw-feed { flex: 1 1 auto; min-width: 0; overflow: auto; border-right: 1px solid var(--border); }
-.xw-row {
-  display: grid;
-  grid-template-columns: 70px 64px 86px minmax(160px, 1fr) 80px 80px;
-  align-items: center; column-gap: 0.5rem; width: 100%;
-  padding: 0.3rem 0.75rem; background: transparent; border: 0; border-bottom: 1px solid var(--border);
-  color: var(--text-secondary); font: inherit; font-size: 0.7rem; text-align: left; cursor: pointer;
-}
-button.xw-row:hover { background: var(--bg-elevated); }
-.xw-head { position: sticky; top: 0; z-index: 1; background: var(--bg-surface); cursor: default;
-  font-size: 0.58rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); }
+/* Rail bell + panel (fixed, left of #appRibbon; shown on every top tab) */
+.xw-rail-btn { position: relative; }
+.xw-rail-btn[hidden] { display: none; }
+.xw-badge { position: absolute; top: -5px; right: -6px; min-width: 15px; height: 15px; padding: 0 3px;
+  box-sizing: border-box; border-radius: 8px; background: var(--danger); color: #fff;
+  font-size: 0.55rem; font-weight: 700; line-height: 15px; text-align: center; pointer-events: none; }
+.xw-badge[hidden] { display: none; }
+.xw-panel { position: fixed; z-index: 900; width: 340px; display: flex; flex-direction: column;
+  background: var(--bg-surface); border-left: 1px solid var(--border); box-shadow: -8px 0 24px rgba(0,0,0,0.35);
+  font-size: 0.7rem; color: var(--text-secondary); }
+.xw-panel[hidden] { display: none; }
+.xw-panel-h { display: flex; align-items: center; gap: 0.4rem; padding: 0.35rem 0.5rem; border-bottom: 1px solid var(--border); }
+.xw-panel-tabs { display: flex; gap: 0.2rem; }
+.xw-panel-note { margin-left: auto; }
+.xw-panel-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0.6rem 0.7rem; }
+.xw-panel-body[hidden] { display: none; }
+.xw-panel-feed { padding: 0; display: flex; flex-direction: column; }
+.xw-panel-feed[hidden] { display: none; }
+.xw-groups { display: flex; flex-wrap: wrap; gap: 0.2rem; padding: 0.45rem 0.6rem; border-bottom: 1px solid var(--border); }
+.xw-feed { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.xw-row, .xw-fire { display: block; width: 100%; padding: 0.32rem 0.6rem; background: transparent; border: 0;
+  border-bottom: 1px solid var(--border); color: var(--text-secondary); font: inherit; font-size: 0.7rem;
+  text-align: left; cursor: pointer; }
+.xw-fire { padding: 0.3rem 0.1rem; }
+.xw-row:hover, .xw-fire:hover { background: var(--bg-elevated); }
+.xw-row .xw-w-tgt, .xw-fire .xw-w-tgt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xw-dm-fail { color: var(--danger); }
 .xw-t, .xw-num { font-variant-numeric: tabular-nums; }
 .xw-num { text-align: right; }
 .xw-tk { font-family: var(--font-display); font-weight: 700; color: var(--text-primary); }
@@ -6109,8 +6123,6 @@ button.xw-row:hover { background: var(--bg-elevated); }
 .xw-dir.dn { color: var(--danger); }
 .xw-lbl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
 .xw-sub { font-size: 0.58rem; color: var(--text-muted); }
-.xw-watches { flex: 0 0 300px; overflow-y: auto; padding: 0.7rem 0.8rem; background: var(--bg-surface);
-  font-size: 0.7rem; color: var(--text-secondary); }
 .xw-w-head { font-weight: 700; color: var(--text-primary); margin-bottom: 0.4rem; display: flex; gap: 0.4rem; align-items: baseline; }
 .xw-w-ended { margin-top: 0.8rem; }
 .xw-w { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0.35rem 0.45rem; margin-bottom: 0.35rem; }

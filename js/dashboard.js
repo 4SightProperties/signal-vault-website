@@ -10289,8 +10289,6 @@
       if (main && main.parentNode) main.parentNode.insertBefore(wrap, main.nextSibling);
     }
 
-    _xwInject(wrap);
-
     // Filter chips — toolbar is static, wired once.
     wrap.querySelectorAll('.sigv-chip').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -10378,7 +10376,6 @@
     document.getElementById('flow0dteViewBtn')?.classList.remove('active');
     if (signalsTodayCache) _renderSignals(signalsTodayCache);
     else _renderSignalsForming();
-    _xwSetSub(xwSub);
     xwLoadWatches();
     loadSignalsToday();
     if (signalsTimer) clearInterval(signalsTimer);
@@ -10397,14 +10394,16 @@
     _xwClosePop();
   }
 
-  // ── Crossings feed + watches (Phase 4, pass 1) ─────────────────────────────
+  // ── Crossings feed + watches (Phase 4) ──────────────────────────────────────
   // Display / alerting only — a watch never places an order. Detection runs in the
   // bot (engine/crossings), 09:30–16:00 ET. Access is gated server-side
   // (WATCHES_ACCESS); a 403 from /api/watches hides every piece of this UI.
-  //   • Signals | Crossings toggle in the Signals toolbar
-  //   • Crossings view: live feed (ws "crossing") + My watches aside (delete)
-  //   • 🔔 on levels-ladder rows → popover to create / delete a watch on that level
-  //   • ws "watch_fired" → toast + list refresh (Discord DM is sent by the bot)
+  //   • 🔔 on the right icon rail → fixed panel (any top tab) with two tabs:
+  //       Watches   — new-watch form, active / last-24h list (delete), recent fires
+  //       Crossings — live feed (ws "crossing") + level filter chips
+  //     Badge = watch_fired events since the panel was last opened (sv_xw_seen_ts).
+  //   • 🔔 on levels-ladder rows and chart right-click → create popover
+  //   • ws "watch_fired" → toast (click opens the panel on Watches) + list refresh
   const XW_LEVELS = {   // mirrors engine/crossings/catalog.py WATCH_LEVELS: id -> [label, band]
     saty_call: ['Saty call trigger', false], saty_put: ['Saty put trigger', false],
     atr_upper_1: ['+1 ATR', false], atr_lower_1: ['−1 ATR', false],
@@ -10423,7 +10422,13 @@
   ];
   const XW_FEED_MAX = 500;
   let xwEnabled   = null;          // null unknown · true · false (403)
-  let xwSub       = 'signals';     // Signals-tab sub-view: 'signals' | 'crossings'
+  let xwTab       = (() => { try { return localStorage.getItem('sv_xw_tab') === 'crossings' ? 'crossings' : 'watches'; }
+                           catch (_) { return 'watches'; } })();
+  let xwPanelOpen = false;
+  let xwFires     = [];            // my watch_fired events, newest first (last 24h)
+  let xwFiresLoaded = false;
+  let xwUnseen    = new Set();     // event ids fired after sv_xw_seen_ts
+  let xwSeenTs    = (() => { try { return parseFloat(localStorage.getItem('sv_xw_seen_ts')) || 0; } catch (_) { return 0; } })();
   let xwWatches   = [];
   let xwMax       = 0;
   let xwFeed      = [];            // newest first
@@ -10465,7 +10470,7 @@
       xwEnabled = true;
       xwWatches = Array.isArray(d.watches) ? d.watches : [];
       xwMax = d.max_active || 0;
-      if (was !== true) { _xwSyncVisibility(); _xwSubscribe(); }
+      if (was !== true) { _xwSyncVisibility(); _xwSubscribe(); _xwLoadFires(); }
     } catch (e) {
       if (e.status === 403 || e.status === 401) { xwEnabled = false; _xwSyncVisibility(); }
       else console.warn('[watches] /api/watches failed:', e.message || e);
@@ -10492,104 +10497,222 @@
     if (msg.type === 'crossing' && msg.event) {
       xwFeed.unshift(msg.event);
       if (xwFeed.length > XW_FEED_MAX) xwFeed.length = XW_FEED_MAX;
-      if (signalsMode && xwSub === 'crossings') _xwRenderFeed();
+      if (xwPanelOpen && xwTab === 'crossings') _xwRenderFeed();
     } else if (msg.type === 'watch_fired' && msg.event) {
       _xwToast(msg.event);
+      _xwAddFire(msg.event);
       xwLoadWatches();
     }
   }
 
-  // ── DOM ──
-  function _xwInject(wrap) {
-    const tb = wrap.querySelector('.sigv-toolbar');
-    if (tb && !document.getElementById('xwToggle')) {
-      const t = document.createElement('div');
-      t.className = 'xw-toggle';
-      t.id = 'xwToggle';
-      t.hidden = true;
-      t.setAttribute('role', 'group');
-      t.setAttribute('aria-label', 'Signals or crossings');
-      t.innerHTML = '<button type="button" class="univ-fchip active" data-xw-sub="signals" aria-pressed="true">Signals</button>' +
-                    '<button type="button" class="univ-fchip" data-xw-sub="crossings" aria-pressed="false">Crossings</button>';
-      tb.insertBefore(t, tb.firstChild);
-      const g = document.createElement('div');
-      g.className = 'univ-fgroup xw-groups';
-      g.id = 'xwGroups';
-      g.hidden = true;
-      g.setAttribute('role', 'group');
-      g.setAttribute('aria-label', 'Crossing level filter');
-      g.innerHTML = '<span class="univ-flabel">Levels</span>' + XW_GROUPS.map(([k, l]) =>
-        `<button type="button" class="univ-fchip xw-gchip" data-xw-grp="${k}">${l}</button>`).join('');
-      tb.insertBefore(g, t.nextSibling);
-      t.addEventListener('click', e => {
-        const b = e.target.closest('[data-xw-sub]');
-        if (b) _xwSetSub(b.dataset.xwSub);
-      });
-      g.addEventListener('click', e => {
-        const b = e.target.closest('[data-xw-grp]');
-        if (!b) return;
-        const k = b.dataset.xwGrp;
+  // ── rail bell + panel ──
+  const XW_BELL_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+    'stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/>' +
+    '<path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
+
+  function _xwInjectRail() {
+    if (document.getElementById('ribbonWatches')) return;
+    const cluster = document.querySelector('#appRibbon .ribbon-cluster');
+    if (!cluster) return;
+    const b = document.createElement('button');
+    b.className = 'ribbon-btn xw-rail-btn';
+    b.id = 'ribbonWatches';
+    b.type = 'button';
+    b.hidden = true;
+    b.title = 'Watches & crossings';
+    b.setAttribute('aria-label', 'Watches and crossings');
+    b.setAttribute('aria-expanded', 'false');
+    b.innerHTML = XW_BELL_SVG + '<span class="xw-badge" id="xwBadge" hidden></span>';
+    cluster.appendChild(b);
+    b.addEventListener('click', () => (xwPanelOpen ? xwClosePanel() : xwOpenPanel()));
+  }
+
+  function _xwBuildPanel() {
+    let p = document.getElementById('xwPanel');
+    if (p) return p;
+    p = document.createElement('section');
+    p.id = 'xwPanel';
+    p.className = 'xw-panel';
+    p.hidden = true;
+    p.setAttribute('role', 'dialog');
+    p.setAttribute('aria-label', 'Watches and crossings');
+    p.innerHTML =
+      '<div class="xw-panel-h">' +
+        '<div class="xw-panel-tabs" role="tablist">' +
+          '<button type="button" class="drawer-tab-btn" role="tab" data-xw-tab="watches">WATCHES</button>' +
+          '<button type="button" class="drawer-tab-btn" role="tab" data-xw-tab="crossings">CROSSINGS</button>' +
+        '</div>' +
+        '<span class="xw-sub xw-panel-note">alerts only — never orders</span>' +
+        '<button type="button" class="drawer-close-btn" data-xw-close title="Close">&#x2715;</button>' +
+      '</div>' +
+      '<div class="xw-panel-body" data-xw-pane="watches">' +
+        `<div class="xw-form" id="xwForm">${_xwFormHtml()}</div>` +
+        '<div id="xwList"></div>' +
+        '<div id="xwFiresList"></div>' +
+      '</div>' +
+      '<div class="xw-panel-body xw-panel-feed" data-xw-pane="crossings" hidden>' +
+        '<div class="univ-fgroup xw-groups" id="xwGroups" role="group" aria-label="Crossing level filter">' +
+          XW_GROUPS.map(([k, l]) => `<button type="button" class="univ-fchip xw-gchip" data-xw-grp="${k}">${l}</button>`).join('') +
+        '</div>' +
+        '<div class="xw-feed" id="xwFeed"></div>' +
+      '</div>';
+    document.body.appendChild(p);
+    _xwBindForm(p.querySelector('#xwForm'));
+    p.addEventListener('click', async e => {
+      const tab = e.target.closest('[data-xw-tab]');
+      if (tab) { _xwSetTab(tab.dataset.xwTab); return; }
+      if (e.target.closest('[data-xw-close]')) { xwClosePanel(); return; }
+      const g = e.target.closest('[data-xw-grp]');
+      if (g) {
+        const k = g.dataset.xwGrp;
         if (xwGroups.has(k)) xwGroups.delete(k); else xwGroups.add(k);
         try { localStorage.setItem('sv_xw_groups', JSON.stringify([...xwGroups])); } catch (_) {}
         _xwRenderFeed();
-      });
-    }
-    const body = wrap.querySelector('.sigv-body');
-    if (body && !document.getElementById('xwFeed')) {
-      const feed = document.createElement('div');
-      feed.className = 'xw-feed';
-      feed.id = 'xwFeed';
-      feed.style.display = 'none';
-      const aside = document.createElement('aside');
-      aside.className = 'xw-watches';
-      aside.id = 'xwWatches';
-      aside.style.display = 'none';
-      aside.innerHTML = `<div class="xw-form" id="xwForm">${_xwFormHtml()}</div><div id="xwList"></div>`;
-      _xwBindForm(aside.querySelector('#xwForm'));
-      body.appendChild(feed);
-      body.appendChild(aside);
-      feed.addEventListener('click', e => {
-        const r = e.target.closest('[data-xw-ticker]');
-        if (r) { _enterCockpitMode(); focusOn(r.dataset.xwTicker); }
-      });
-      aside.addEventListener('click', async e => {
-        const b = e.target.closest('[data-xw-del]');
-        if (!b) return;
-        b.disabled = true;
-        try { await _apiDelete('/api/watches/' + b.dataset.xwDel); }
+        return;
+      }
+      const r = e.target.closest('[data-xw-ticker]');
+      if (r) { _enterCockpitMode(); focusOn(r.dataset.xwTicker); return; }
+      const d = e.target.closest('[data-xw-del]');
+      if (d) {
+        d.disabled = true;
+        try { await _apiDelete('/api/watches/' + d.dataset.xwDel); }
         catch (err) { alert(err.message || 'Delete failed'); }
         xwLoadWatches();
-      });
+      }
+    });
+    return p;
+  }
+
+  // Sits to the left of the rail, spanning the rail's height, on every top tab.
+  function _xwPlacePanel() {
+    const p = document.getElementById('xwPanel'), rail = document.getElementById('appRibbon');
+    if (!p || !rail) return;
+    const r = rail.getBoundingClientRect();
+    p.style.top = Math.max(0, r.top) + 'px';
+    p.style.height = Math.max(240, r.height) + 'px';
+    p.style.right = Math.max(0, window.innerWidth - r.left) + 'px';
+  }
+
+  function xwOpenPanel(tab) {
+    if (!xwEnabled) return;
+    const p = _xwBuildPanel();
+    if (tab) _xwSetTab(tab, true);
+    xwPanelOpen = true;
+    p.hidden = false;
+    _xwPlacePanel();
+    const b = document.getElementById('ribbonWatches');
+    if (b) { b.classList.add('active'); b.setAttribute('aria-expanded', 'true'); }
+    _xwMarkSeen();
+    _xwSetTab(xwTab, true);
+    xwLoadWatches();
+    _xwLoadFires();
+  }
+
+  function xwClosePanel() {
+    xwPanelOpen = false;
+    const p = document.getElementById('xwPanel');
+    if (p) p.hidden = true;
+    const b = document.getElementById('ribbonWatches');
+    if (b) { b.classList.remove('active'); b.setAttribute('aria-expanded', 'false'); }
+  }
+
+  function _xwSetTab(tab, quiet) {
+    xwTab = tab === 'crossings' ? 'crossings' : 'watches';
+    try { localStorage.setItem('sv_xw_tab', xwTab); } catch (_) {}
+    const p = document.getElementById('xwPanel');
+    if (!p) return;
+    p.querySelectorAll('[data-xw-tab]').forEach(b => {
+      const on = b.dataset.xwTab === xwTab;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    p.querySelectorAll('[data-xw-pane]').forEach(el => { el.hidden = el.dataset.xwPane !== xwTab; });
+    if (xwTab === 'crossings') {
+      if (!xwFeedLoaded) _xwLoadFeed();
+      _xwRenderFeed();
+    } else {
+      _xwfPrefill();
+      _xwRenderWatches();
+      _xwRenderFires();
     }
   }
 
   function _xwSyncVisibility() {
-    const t = document.getElementById('xwToggle');
-    if (t) t.hidden = !xwEnabled;
-    if (!xwEnabled && xwSub !== 'signals') _xwSetSub('signals');
+    _xwInjectRail();
+    const b = document.getElementById('ribbonWatches');
+    if (b) b.hidden = !xwEnabled;
+    if (!xwEnabled) { xwClosePanel(); _xwClosePop(); }
+    _xwRenderBadge();
   }
 
-  function _xwSetSub(sub) {
-    xwSub = sub === 'crossings' && xwEnabled ? 'crossings' : 'signals';
-    const x = xwSub === 'crossings';
-    document.querySelectorAll('#xwToggle [data-xw-sub]').forEach(b => {
-      const on = b.dataset.xwSub === xwSub;
-      b.classList.toggle('active', on);
-      b.setAttribute('aria-pressed', on ? 'true' : 'false');
-    });
-    const show = (id, on, disp) => { const el = document.getElementById(id); if (el) el.style.display = on ? (disp || '') : 'none'; };
-    show('sigvCounts', !x); show('sigvForming', !x); show('sigvTableWrap', !x); show('sigvDrawer', !x);
-    show('xwFeed', x); show('xwWatches', x);
-    if (x) _xwfPrefill();
-    const f = document.querySelector('#signalsWrap .sigv-filters');
-    if (f) f.style.display = x ? 'none' : '';
-    const g = document.getElementById('xwGroups');
-    if (g) g.hidden = !x;
-    if (x) {
-      if (!xwFeedLoaded) _xwLoadFeed();
-      _xwRenderFeed();
-      _xwRenderWatches();
+  // ── badge + recent fires ──
+  async function _xwLoadFires() {
+    if (!xwEnabled) return;
+    try {
+      const d = await apiFetch('/api/watches/events');
+      const evs = Array.isArray(d.events) ? d.events : [];
+      const known = new Set(xwFires.map(e => e.id));
+      xwFires = evs.concat(xwFires.filter(e => !evs.some(x => x.id === e.id)))
+        .sort((a, b) => b.ts - a.ts).slice(0, 200);
+      xwFiresLoaded = true;
+      if (!xwSeenTs) _xwMarkSeen();                    // first visit: start counting from now
+      for (const e of evs) if (!known.has(e.id) && e.ts > xwSeenTs && !xwPanelOpen) xwUnseen.add(e.id);
+    } catch (e) {
+      if (e.status === 403) { xwEnabled = false; _xwSyncVisibility(); return; }
+      console.warn('[watches] /api/watches/events failed:', e.message || e);
     }
+    _xwRenderBadge();
+    if (xwPanelOpen && xwTab === 'watches') _xwRenderFires();
+  }
+
+  function _xwAddFire(ev) {
+    if (ev.id != null && xwFires.some(e => e.id === ev.id)) return;
+    xwFires.unshift(ev);
+    if (xwFires.length > 200) xwFires.length = 200;
+    if (xwPanelOpen) _xwMarkSeen();
+    else if (ev.id != null) xwUnseen.add(ev.id);
+    _xwRenderBadge();
+    if (xwPanelOpen && xwTab === 'watches') _xwRenderFires();
+  }
+
+  function _xwMarkSeen() {
+    const newest = xwFires.length ? xwFires[0].ts : 0;
+    xwSeenTs = Math.max(Date.now() / 1000, newest || 0);
+    try { localStorage.setItem('sv_xw_seen_ts', String(xwSeenTs)); } catch (_) {}
+    xwUnseen.clear();
+    _xwRenderBadge();
+  }
+
+  function _xwRenderBadge() {
+    const el = document.getElementById('xwBadge');
+    if (!el) return;
+    const n = xwEnabled ? xwUnseen.size : 0;
+    el.hidden = n === 0;
+    el.textContent = n > 99 ? '99+' : String(n);
+    const b = document.getElementById('ribbonWatches');
+    if (b) b.title = n ? `Watches & crossings — ${n} new alert${n === 1 ? '' : 's'}` : 'Watches & crossings';
+  }
+
+  function _xwRenderFires() {
+    const el = document.getElementById('xwFiresList');
+    if (!el) return;
+    const head = '<div class="xw-w-head xw-w-ended">Recent fires <span class="xw-sub">last 24h</span></div>';
+    if (!xwFires.length) {
+      el.innerHTML = head + `<div class="sigv-d-none">${xwFiresLoaded ? 'None yet.' : 'Loading…'}</div>`;
+      return;
+    }
+    el.innerHTML = head + xwFires.slice(0, 50).map(e => {
+      const up = e.direction === 'above';
+      const dm = e.dm_ok === 1 || e.dm_ok === true ? ' · DM sent'
+        : e.dm_ok === 0 || e.dm_ok === false ? ` · <span class="xw-dm-fail" title="${_esc(e.dm_error || '')}">DM failed</span>` : '';
+      return `<button type="button" class="xw-fire" data-xw-ticker="${_esc(e.ticker)}" title="Open ${_esc(e.ticker)} in Cockpit">` +
+        `<div class="xw-w-top"><span class="xw-tk">${_esc(e.ticker)}</span>` +
+        `<span class="xw-dir ${up ? 'up' : 'dn'}">${up ? '▲' : '▼'}</span>` +
+        `<span class="xw-w-tgt">${_esc(e.label || e.level_id || '')}</span>` +
+        `<span class="xw-t">${_xwFmtTime(e.ts)}</span></div>` +
+        `<div class="xw-w-meta">level ${_lvF2(e.level_value)} · px ${_lvF2(e.price)} · ` +
+        `${e.rule === 'close_10m' ? '10m close' : 'live'}${dm}${e.note ? ' · ' + _esc(e.note) : ''}</div></button>`;
+    }).join('');
   }
 
   async function _xwLoadFeed() {
@@ -10601,7 +10724,7 @@
       if (e.status === 403) { xwEnabled = false; _xwSyncVisibility(); return; }
       console.warn('[crossings] /api/crossings failed:', e.message || e);
     }
-    if (signalsMode && xwSub === 'crossings') _xwRenderFeed();
+    if (xwPanelOpen && xwTab === 'crossings') _xwRenderFeed();
   }
 
   function _xwRenderFeed() {
@@ -10613,22 +10736,19 @@
     const el = document.getElementById('xwFeed');
     if (!el) return;
     const rows = xwFeed.filter(e => xwGroups.has(e.grp));
-    const head = '<div class="xw-row xw-head"><span>Time ET</span><span>Ticker</span><span></span>' +
-      '<span>Level</span><span class="xw-num">Level px</span><span class="xw-num">10m close</span></div>';
     if (!rows.length) {
-      el.innerHTML = head + `<div class="dash-placeholder">${xwFeedLoaded ? 'No crossings yet for these levels today' : 'Loading crossings…'}` +
-        '<br><span class="xw-sub">10m close beyond the level, re-arms after 0.1 ATR · 09:30–16:00 ET</span></div>';
+      el.innerHTML = `<div class="dash-placeholder">${xwFeedLoaded ? 'No crossings yet for these levels today' : 'Loading crossings…'}` +
+        '<br><span class="xw-sub">10m close beyond the level by 0.1 ATR · 09:30–16:00 ET</span></div>';
       return;
     }
-    el.innerHTML = head + rows.map(e => {
+    el.innerHTML = rows.map(e => {
       const up = e.direction === 'above';
       return `<button type="button" class="xw-row" data-xw-ticker="${_esc(e.ticker)}" title="Open ${_esc(e.ticker)} in Cockpit">` +
-        `<span class="xw-t">${_xwFmtTime(e.ts)}</span>` +
-        `<span class="xw-tk">${_esc(e.ticker)}</span>` +
+        `<div class="xw-w-top"><span class="xw-tk">${_esc(e.ticker)}</span>` +
         `<span class="xw-dir ${up ? 'up' : 'dn'}">${up ? '▲ above' : '▼ below'}</span>` +
-        `<span class="xw-lbl">${_esc(e.label || e.level_id || '')}</span>` +
-        `<span class="xw-num">${_lvF2(e.level_value)}</span>` +
-        `<span class="xw-num">${_lvF2(e.price)}</span></button>`;
+        `<span class="xw-w-tgt">${_esc(e.label || e.level_id || '')}</span>` +
+        `<span class="xw-t">${_xwFmtTime(e.ts)}</span></div>` +
+        `<div class="xw-w-meta">level ${_lvF2(e.level_value)} · 10m close ${_lvF2(e.price)}</div></button>`;
     }).join('');
   }
 
@@ -10935,7 +11055,8 @@
   // Prefill the ticker from the Signals drawer's ticker when the form is empty.
   function _xwfPrefill() {
     const inp = document.getElementById('xwfTicker');
-    if (inp && !inp.value && sigvLevelsTicker) { inp.value = sigvLevelsTicker; _xwfLoadLevels(); }
+    const t = (signalsMode && sigvLevelsTicker) || focusedTicker || sigvLevelsTicker;
+    if (inp && !inp.value && t) { inp.value = String(t).toUpperCase(); _xwfLoadLevels(); }
   }
 
   document.addEventListener('click', e => {
@@ -10944,7 +11065,12 @@
     const pop = document.getElementById('xwPop');
     if (pop && !pop.contains(e.target)) _xwClosePop();
   }, true);
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') _xwClosePop(); });
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    if (document.getElementById('xwPop')) _xwClosePop();
+    else if (xwPanelOpen) xwClosePanel();
+  });
+  window.addEventListener('resize', () => { if (xwPanelOpen) _xwPlacePanel(); });
 
   // ── toast ──
   function _xwToast(ev) {
@@ -10962,7 +11088,8 @@
     t.innerHTML = `<div class="xw-toast-h">🔔 ${_esc(ev.ticker)} <span class="xw-dir ${up ? 'up' : 'dn'}">${up ? '▲ crossed above' : '▼ crossed below'}</span></div>` +
       `<div>${_esc(ev.label || '')} · level ${_lvF2(ev.level_value)} · px ${_lvF2(ev.price)}</div>` +
       `<div class="xw-sub">${_xwFmtTime(ev.ts)} ET · ${ev.rule === 'close_10m' ? '10m close' : 'live'}${ev.note ? ' · ' + _esc(ev.note) : ''}</div>`;
-    t.addEventListener('click', () => t.remove());
+    t.title = 'Open watches';
+    t.addEventListener('click', () => { t.remove(); xwOpenPanel('watches'); });
     box.appendChild(t);
     setTimeout(() => t.remove(), 15000);
   }
