@@ -124,6 +124,7 @@
               stale: '#5b6170', unlabeledAlpha: '55' },
     breakeven: '#22d3ee',
     atPrice: '#a855f7',
+    watch: '#f59e0b',            // active watches (Phase 4): dashed amber, axis label on
     lower: {                                    // lower pane
       volUp: 'rgba(34,197,94,0.45)', volDown: 'rgba(239,68,68,0.45)',
       rvolHi: 'rgba(34,197,94,0.60)', rvolLo: 'rgba(148,163,184,0.38)', rvolLine: '#9aa0aa',
@@ -174,6 +175,7 @@
   let breakevenLine = null, breakevenPrice = null;
   let atLine = null, atPrice = null;   // user-set "@ price" (survives tf changes, not ticker changes)
   let levelLines = [];
+  let watchList = [], watchLines = [];   // the member's watches (dashboard.js setWatches) / their lines
 
   let lower = _loadLower();    // {mode: 'vol'|'rvol'|'spread'|'vix'|null, vixInv}
   let lowerRefs = {};          // series living in pane 1 for the current mode
@@ -628,7 +630,55 @@
     candles.attachPrimitive(bg);
     _buildLower();
     chart.subscribeClick(_safe(_onChartClick, 'chart click'));
+    host.addEventListener('contextmenu', _safe(_onContextMenu, 'chart context menu'));
     return true;
+  }
+
+  // ── watches (Phase 4) ───────────────────────────────────────────────────────
+  // Right-click on the main pane → deps.onWatchAt(ticker, price, clientX, clientY, lastPx)
+  // opens dashboard.js' watch popover. Only when deps.watchesEnabled() says the member
+  // has watches; otherwise the browser's own menu shows as before. Alerts only.
+  function _onContextMenu(e) {
+    if (!deps.watchesEnabled || !deps.onWatchAt || !deps.watchesEnabled()) return;
+    if (!ticker || !candles || !payload || _isVix(ticker)) return;
+    const host = _el('cockpitChart');
+    if (!host) return;
+    const y = e.clientY - host.getBoundingClientRect().top;
+    let mainH = null;
+    try { mainH = chart.panes()[0].getHeight(); } catch (_) { /* older LWC: no panes() */ }
+    if (mainH != null && y > mainH) return;                  // lower pane / time axis
+    const p = candles.coordinateToPrice(y);
+    if (p == null || !Number.isFinite(p) || p <= 0) return;
+    e.preventDefault();
+    deps.onWatchAt(ticker, Math.round(p * 100) / 100, e.clientX, e.clientY, _currentPrice());
+  }
+
+  function _watchPrice(w) {
+    if (w.target_kind === 'price') return _num(w.price);
+    if (!levelsData || levelsData.ticker !== ticker || !Array.isArray(levelsData.levels)) return null;
+    const l = levelsData.levels.find(x => x && x.id === w.level_id);
+    if (!l) return null;
+    if (_num(l.low) != null && _num(l.high) != null) {
+      return w.direction === 'below' ? _num(l.low) : _num(l.high);
+    }
+    return _num(l.price);
+  }
+
+  function _drawWatches() {
+    if (!candles) return;
+    for (const pl of watchLines) { try { candles.removePriceLine(pl); } catch (_) { /* gone */ } }
+    watchLines = [];
+    if (!ticker) return;
+    for (const w of watchList) {
+      if (!w || w.status !== 'active' || w.ticker !== ticker) continue;
+      const price = _watchPrice(w);
+      if (price == null || price <= 0) continue;
+      const arrow = w.direction === 'above' ? '▲' : w.direction === 'below' ? '▼' : '▲▼';
+      watchLines.push(candles.createPriceLine({
+        price, color: STYLE.watch, lineWidth: 1, lineStyle: 2,          // dashed
+        axisLabelVisible: true, title: '🔔' + arrow,
+      }));
+    }
   }
 
   // ── @ price ─────────────────────────────────────────────────────────────────
@@ -919,6 +969,8 @@
     levelLines = [];
     if (breakevenLine) { try { candles.removePriceLine(breakevenLine); } catch (_) { /* gone */ } breakevenLine = null; }
     breakevenPrice = null;
+    for (const pl of watchLines) { try { candles.removePriceLine(pl); } catch (_) { /* gone */ } }
+    watchLines = [];
     bg.clear();
     candles.priceScale().applyOptions({ autoScale: true });
   }
@@ -1088,6 +1140,7 @@
     if (!candles) return;
     for (const pl of levelLines) { try { candles.removePriceLine(pl); } catch (_) { /* already gone */ } }
     levelLines = [];
+    _drawWatches();                  // level watches track the latest level values
     if (bg) { bg.zones = []; bg.tags = []; bg.atr = overlays.atrz ? _atrFromLevels() : null; }
     _pushBreakevenTag();
     if (bg && atPrice != null) bg.tags.push({ price: atPrice, text: '@', color: STYLE.atPrice });
@@ -1643,6 +1696,13 @@
         console.warn(TAG, 'ws:', msg.error);
       }
     }, 'ws message'),
+
+    // The member's watches (any tickers; only the focused ticker's active ones draw):
+    // dashed amber lines with an axis label. Level watches follow the level's value.
+    setWatches: _safe(function (list) {
+      watchList = Array.isArray(list) ? list : [];
+      _drawWatches();
+    }, 'watches'),
 
     // Breakeven of a hovered strike: dashed cyan line; null clears.
     setBreakeven: _safe(function (price) {

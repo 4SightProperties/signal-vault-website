@@ -517,6 +517,7 @@
       wsRetries = 0;
       setWsStatus('connected', 'Live');
       if (window.CockpitChart) window.CockpitChart.onWsOpen();
+      xwOnWsOpen();
     };
 
     wsConn.onmessage = (ev) => {
@@ -528,6 +529,9 @@
       } else if (msg.type === 'forming_bar' || msg.type === 'bars_subscribed' || msg.type === 'error') {
         if (window.CockpitChart) window.CockpitChart.onWsMessage(msg);
         if (msg.type !== 'error') _busPost({ type: 'ws', msg });
+      }
+      else if (msg.type === 'crossing' || msg.type === 'watch_fired') {
+        xwOnWsMessage(msg);
       }
       // ping — no action needed (WS heartbeat only)
     };
@@ -1743,6 +1747,8 @@
           esc: _esc,
           onLevels: _gexFlipFromLevels,
           onAtPrice: _onChartAtPrice,
+          watchesEnabled: () => xwEnabled === true,
+          onWatchAt: xwOnChartWatchAt,
           wsSend: (obj) => {
             if (!wsConn || wsConn.readyState !== WebSocket.OPEN) return false;
             wsConn.send(JSON.stringify(obj));
@@ -10283,6 +10289,8 @@
       if (main && main.parentNode) main.parentNode.insertBefore(wrap, main.nextSibling);
     }
 
+    _xwInject(wrap);
+
     // Filter chips — toolbar is static, wired once.
     wrap.querySelectorAll('.sigv-chip').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -10370,6 +10378,8 @@
     document.getElementById('flow0dteViewBtn')?.classList.remove('active');
     if (signalsTodayCache) _renderSignals(signalsTodayCache);
     else _renderSignalsForming();
+    _xwSetSub(xwSub);
+    xwLoadWatches();
     loadSignalsToday();
     if (signalsTimer) clearInterval(signalsTimer);
     signalsTimer = setInterval(loadSignalsToday, SIGV_POLL_MS);
@@ -10384,6 +10394,577 @@
     const sWrap = document.getElementById('signalsWrap');
     if (sWrap) sWrap.style.display = 'none';
     document.getElementById('signalsViewBtn')?.classList.remove('active');
+    _xwClosePop();
+  }
+
+  // ── Crossings feed + watches (Phase 4, pass 1) ─────────────────────────────
+  // Display / alerting only — a watch never places an order. Detection runs in the
+  // bot (engine/crossings), 09:30–16:00 ET. Access is gated server-side
+  // (WATCHES_ACCESS); a 403 from /api/watches hides every piece of this UI.
+  //   • Signals | Crossings toggle in the Signals toolbar
+  //   • Crossings view: live feed (ws "crossing") + My watches aside (delete)
+  //   • 🔔 on levels-ladder rows → popover to create / delete a watch on that level
+  //   • ws "watch_fired" → toast + list refresh (Discord DM is sent by the bot)
+  const XW_LEVELS = {   // mirrors engine/crossings/catalog.py WATCH_LEVELS: id -> [label, band]
+    saty_call: ['Saty call trigger', false], saty_put: ['Saty put trigger', false],
+    atr_upper_1: ['+1 ATR', false], atr_lower_1: ['−1 ATR', false],
+    zone_upper_075: ['+0.75 ATR', false], zone_lower_075: ['−0.75 ATR', false],
+    pd_high: ['Prior-day high', false], pd_low: ['Prior-day low', false],
+    pm_high: ['Premarket high', false], pm_low: ['Premarket low', false],
+    vwap: ['Session VWAP', false],
+    cloud_10m_8_9: ['10m 8/9 cloud', true], cloud_10m_5_12: ['10m 5/12 cloud', true],
+    cloud_10m_34_50: ['10m 34/50 cloud', true], cloud_1h_5_12: ['1h 5/12 cloud', true],
+    cloud_1h_34_50: ['1h 34/50 cloud', true], cloud_1d_5_12: ['1d 5/12 cloud', true],
+    cloud_1d_34_50: ['1d 34/50 cloud', true],
+  };
+  const XW_GROUPS = [   // [group, chip label] — mirrors catalog.FEED_GROUPS
+    ['saty', 'Saty'], ['atr', '±1 ATR'], ['pd', 'PD'], ['pm', 'PM'], ['vwap', 'VWAP'],
+    ['cloud_10m_fast', '10m 8/9·5/12'], ['cloud_10m_34_50', '10m 34/50'], ['cloud_1h', '1h clouds'],
+  ];
+  const XW_FEED_MAX = 500;
+  let xwEnabled   = null;          // null unknown · true · false (403)
+  let xwSub       = 'signals';     // Signals-tab sub-view: 'signals' | 'crossings'
+  let xwWatches   = [];
+  let xwMax       = 0;
+  let xwFeed      = [];            // newest first
+  let xwFeedLoaded = false;
+  let xwGroups    = (() => {
+    try {
+      const g = JSON.parse(localStorage.getItem('sv_xw_groups') || 'null');
+      if (Array.isArray(g)) return new Set(g);
+    } catch (_) {}
+    return new Set(['saty', 'atr', 'pd', 'pm', 'vwap', 'cloud_10m_34_50', 'cloud_1h']);
+  })();
+
+  async function _apiDelete(path) {
+    const res = await fetch(API + path, { method: 'DELETE', headers: authHeaders() });
+    let data;
+    try { data = await res.json(); } catch (_) { data = {}; }
+    if (!res.ok) throw Object.assign(new Error(data.detail || res.status + ' ' + path), { status: res.status });
+    return data;
+  }
+
+  function _xwFmtTime(ts) {
+    return new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric',
+      minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(new Date(ts * 1000));
+  }
+
+  function _xwTargetLbl(w) {
+    if (w.target_kind === 'price') return '$' + _lvF2(w.price);
+    const m = XW_LEVELS[w.level_id];
+    let lbl = m ? m[0] : (w.level_id || 'level');
+    if (m && m[1]) lbl += w.direction === 'above' ? ' (top)' : ' (bottom)';
+    return lbl;
+  }
+
+  async function xwLoadWatches() {
+    if (!authToken) return;
+    try {
+      const d = await apiFetch('/api/watches');
+      const was = xwEnabled;
+      xwEnabled = true;
+      xwWatches = Array.isArray(d.watches) ? d.watches : [];
+      xwMax = d.max_active || 0;
+      if (was !== true) { _xwSyncVisibility(); _xwSubscribe(); }
+    } catch (e) {
+      if (e.status === 403 || e.status === 401) { xwEnabled = false; _xwSyncVisibility(); }
+      else console.warn('[watches] /api/watches failed:', e.message || e);
+    }
+    _xwRenderWatches();
+    if (signalsMode) _sigvLevelsRender();          // bell states
+    if (window.CockpitChart && window.CockpitChart.setWatches) {
+      window.CockpitChart.setWatches(xwEnabled ? xwWatches : []);
+    }
+  }
+
+  function _xwSubscribe() {
+    if (xwEnabled && wsConn && wsConn.readyState === WebSocket.OPEN) {
+      try { wsConn.send(JSON.stringify({ type: 'subscribe_crossings' })); } catch (_) {}
+    }
+  }
+
+  function xwOnWsOpen() {
+    if (xwEnabled === null) xwLoadWatches();
+    else if (xwEnabled) { _xwSubscribe(); if (xwFeedLoaded) _xwLoadFeed(); }
+  }
+
+  function xwOnWsMessage(msg) {
+    if (msg.type === 'crossing' && msg.event) {
+      xwFeed.unshift(msg.event);
+      if (xwFeed.length > XW_FEED_MAX) xwFeed.length = XW_FEED_MAX;
+      if (signalsMode && xwSub === 'crossings') _xwRenderFeed();
+    } else if (msg.type === 'watch_fired' && msg.event) {
+      _xwToast(msg.event);
+      xwLoadWatches();
+    }
+  }
+
+  // ── DOM ──
+  function _xwInject(wrap) {
+    const tb = wrap.querySelector('.sigv-toolbar');
+    if (tb && !document.getElementById('xwToggle')) {
+      const t = document.createElement('div');
+      t.className = 'xw-toggle';
+      t.id = 'xwToggle';
+      t.hidden = true;
+      t.setAttribute('role', 'group');
+      t.setAttribute('aria-label', 'Signals or crossings');
+      t.innerHTML = '<button type="button" class="univ-fchip active" data-xw-sub="signals" aria-pressed="true">Signals</button>' +
+                    '<button type="button" class="univ-fchip" data-xw-sub="crossings" aria-pressed="false">Crossings</button>';
+      tb.insertBefore(t, tb.firstChild);
+      const g = document.createElement('div');
+      g.className = 'univ-fgroup xw-groups';
+      g.id = 'xwGroups';
+      g.hidden = true;
+      g.setAttribute('role', 'group');
+      g.setAttribute('aria-label', 'Crossing level filter');
+      g.innerHTML = '<span class="univ-flabel">Levels</span>' + XW_GROUPS.map(([k, l]) =>
+        `<button type="button" class="univ-fchip xw-gchip" data-xw-grp="${k}">${l}</button>`).join('');
+      tb.insertBefore(g, t.nextSibling);
+      t.addEventListener('click', e => {
+        const b = e.target.closest('[data-xw-sub]');
+        if (b) _xwSetSub(b.dataset.xwSub);
+      });
+      g.addEventListener('click', e => {
+        const b = e.target.closest('[data-xw-grp]');
+        if (!b) return;
+        const k = b.dataset.xwGrp;
+        if (xwGroups.has(k)) xwGroups.delete(k); else xwGroups.add(k);
+        try { localStorage.setItem('sv_xw_groups', JSON.stringify([...xwGroups])); } catch (_) {}
+        _xwRenderFeed();
+      });
+    }
+    const body = wrap.querySelector('.sigv-body');
+    if (body && !document.getElementById('xwFeed')) {
+      const feed = document.createElement('div');
+      feed.className = 'xw-feed';
+      feed.id = 'xwFeed';
+      feed.style.display = 'none';
+      const aside = document.createElement('aside');
+      aside.className = 'xw-watches';
+      aside.id = 'xwWatches';
+      aside.style.display = 'none';
+      aside.innerHTML = `<div class="xw-form" id="xwForm">${_xwFormHtml()}</div><div id="xwList"></div>`;
+      _xwBindForm(aside.querySelector('#xwForm'));
+      body.appendChild(feed);
+      body.appendChild(aside);
+      feed.addEventListener('click', e => {
+        const r = e.target.closest('[data-xw-ticker]');
+        if (r) { _enterCockpitMode(); focusOn(r.dataset.xwTicker); }
+      });
+      aside.addEventListener('click', async e => {
+        const b = e.target.closest('[data-xw-del]');
+        if (!b) return;
+        b.disabled = true;
+        try { await _apiDelete('/api/watches/' + b.dataset.xwDel); }
+        catch (err) { alert(err.message || 'Delete failed'); }
+        xwLoadWatches();
+      });
+    }
+  }
+
+  function _xwSyncVisibility() {
+    const t = document.getElementById('xwToggle');
+    if (t) t.hidden = !xwEnabled;
+    if (!xwEnabled && xwSub !== 'signals') _xwSetSub('signals');
+  }
+
+  function _xwSetSub(sub) {
+    xwSub = sub === 'crossings' && xwEnabled ? 'crossings' : 'signals';
+    const x = xwSub === 'crossings';
+    document.querySelectorAll('#xwToggle [data-xw-sub]').forEach(b => {
+      const on = b.dataset.xwSub === xwSub;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    const show = (id, on, disp) => { const el = document.getElementById(id); if (el) el.style.display = on ? (disp || '') : 'none'; };
+    show('sigvCounts', !x); show('sigvForming', !x); show('sigvTableWrap', !x); show('sigvDrawer', !x);
+    show('xwFeed', x); show('xwWatches', x);
+    if (x) _xwfPrefill();
+    const f = document.querySelector('#signalsWrap .sigv-filters');
+    if (f) f.style.display = x ? 'none' : '';
+    const g = document.getElementById('xwGroups');
+    if (g) g.hidden = !x;
+    if (x) {
+      if (!xwFeedLoaded) _xwLoadFeed();
+      _xwRenderFeed();
+      _xwRenderWatches();
+    }
+  }
+
+  async function _xwLoadFeed() {
+    try {
+      const d = await apiFetch('/api/crossings?limit=' + XW_FEED_MAX);
+      xwFeed = Array.isArray(d.events) ? d.events : [];
+      xwFeedLoaded = true;
+    } catch (e) {
+      if (e.status === 403) { xwEnabled = false; _xwSyncVisibility(); return; }
+      console.warn('[crossings] /api/crossings failed:', e.message || e);
+    }
+    if (signalsMode && xwSub === 'crossings') _xwRenderFeed();
+  }
+
+  function _xwRenderFeed() {
+    document.querySelectorAll('#xwGroups [data-xw-grp]').forEach(b => {
+      const on = xwGroups.has(b.dataset.xwGrp);
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    const el = document.getElementById('xwFeed');
+    if (!el) return;
+    const rows = xwFeed.filter(e => xwGroups.has(e.grp));
+    const head = '<div class="xw-row xw-head"><span>Time ET</span><span>Ticker</span><span></span>' +
+      '<span>Level</span><span class="xw-num">Level px</span><span class="xw-num">10m close</span></div>';
+    if (!rows.length) {
+      el.innerHTML = head + `<div class="dash-placeholder">${xwFeedLoaded ? 'No crossings yet for these levels today' : 'Loading crossings…'}` +
+        '<br><span class="xw-sub">10m close beyond the level, re-arms after 0.1 ATR · 09:30–16:00 ET</span></div>';
+      return;
+    }
+    el.innerHTML = head + rows.map(e => {
+      const up = e.direction === 'above';
+      return `<button type="button" class="xw-row" data-xw-ticker="${_esc(e.ticker)}" title="Open ${_esc(e.ticker)} in Cockpit">` +
+        `<span class="xw-t">${_xwFmtTime(e.ts)}</span>` +
+        `<span class="xw-tk">${_esc(e.ticker)}</span>` +
+        `<span class="xw-dir ${up ? 'up' : 'dn'}">${up ? '▲ above' : '▼ below'}</span>` +
+        `<span class="xw-lbl">${_esc(e.label || e.level_id || '')}</span>` +
+        `<span class="xw-num">${_lvF2(e.level_value)}</span>` +
+        `<span class="xw-num">${_lvF2(e.price)}</span></button>`;
+    }).join('');
+  }
+
+  function _xwRenderWatches() {
+    const el = document.getElementById('xwList');
+    if (!el) return;
+    const active = xwWatches.filter(w => w.status === 'active');
+    const ended  = xwWatches.filter(w => w.status !== 'active');
+    const row = w => {
+      const dir = w.direction === 'above' ? '▲' : w.direction === 'below' ? '▼' : '▲▼';
+      const rule = w.rule === 'close_10m' ? '10m close' : 'live';
+      const rep = w.repeat === 'rearm' ? 're-arm' : 'once';
+      let when;
+      if (w.status === 'active') when = w.expires_at ? 'until ' + _xwFmtTime(w.expires_at).slice(0, 5) + ' ET' : 'GTC';
+      else if (w.status === 'fired') when = 'fired ' + (w.fired_at ? _xwFmtTime(w.fired_at) : '');
+      else when = w.status;
+      const fires = w.status === 'active' && w.fire_count ? ` · fired ${w.fire_count}×` : '';
+      return `<div class="xw-w xw-w-${w.status}">` +
+        `<div class="xw-w-top"><span class="xw-tk">${_esc(w.ticker)}</span>` +
+        `<span class="xw-w-tgt">${dir} ${_esc(_xwTargetLbl(w))}</span>` +
+        (w.status === 'active' ? `<button type="button" class="xw-del" data-xw-del="${w.id}" title="Delete watch">✕</button>` : '') +
+        '</div>' +
+        `<div class="xw-w-meta">${rule} · ${rep}${(w.channels || []).includes('dm') ? ' · DM' : ''} · ${_esc(when)}${fires}</div>` +
+        (w.note ? `<div class="xw-w-note">${_esc(w.note)}</div>` : '') + '</div>';
+    };
+    el.innerHTML = `<div class="xw-w-head">My watches <span class="xw-sub">${active.length}${xwMax ? '/' + xwMax : ''} active</span></div>` +
+      (active.length ? active.map(row).join('') :
+        '<div class="sigv-d-none">No active watches. Add one above, with 🔔 on a key-levels row, or by right-clicking the chart.</div>') +
+      (ended.length ? '<div class="xw-w-head xw-w-ended">Last 24h</div>' + ended.map(row).join('') : '') +
+      '<div class="xw-foot">Alerts only — watches never place orders. Live watches need the last trade and the quote mid beyond the level.</div>';
+  }
+
+  // ── ladder bell + popover ──
+  function _xwBellHtml(l) {
+    if (!xwEnabled || !XW_LEVELS[l.id] || !sigvLevelsTicker) return '';
+    const on = xwWatches.some(w => w.status === 'active' && w.ticker === sigvLevelsTicker && w.level_id === l.id);
+    return `<button type="button" class="lv-bell${on ? ' on' : ''}" data-xw-bell="${_esc(l.id)}"` +
+      ` data-xw-state="${_esc(l.state || '')}" title="${on ? 'Watch active — manage' : 'Alert me when price crosses this level'}"` +
+      ` aria-label="Watch ${_esc(l.label || l.id)}">🔔</button>`;
+  }
+
+  function _xwClosePop() { document.getElementById('xwPop')?.remove(); }
+
+  // Option rows shared by the popover and the My-watches form; ids are prefixed.
+  function _xwOptsHtml(px) {
+    return `<div class="xw-pop-r"><span class="xw-pop-l">Trigger</span><select id="${px}Rule">` +
+        '<option value="touch">Live (trade + mid)</option><option value="close_10m">10m close</option></select></div>' +
+      `<div class="xw-pop-r"><span class="xw-pop-l">Repeat</span><select id="${px}Repeat">` +
+        '<option value="once">Once</option><option value="rearm">Re-arm (0.05 ATR, 30m cooldown)</option></select></div>' +
+      `<div class="xw-pop-r xw-chks"><label class="xw-pop-chk"><input type="checkbox" id="${px}Dm" checked> Discord DM</label>` +
+        `<label class="xw-pop-chk" title="Keep the watch after today's close until you delete it">` +
+        `<input type="checkbox" id="${px}Gtc"> Keep after close (GTC)</label></div>` +
+      `<input type="text" id="${px}Note" class="xw-note" maxlength="140" placeholder="Note (optional)">`;
+  }
+
+  function _xwReadOpts(px) {
+    const v = id => document.getElementById(px + id);
+    return { rule: v('Rule').value, repeat: v('Repeat').value, dm: v('Dm').checked,
+             gtc: v('Gtc').checked, note: v('Note').value.trim() || null };
+  }
+
+  function _xwDirSeg(defDir, band) {
+    const b = (v, t) => `<button type="button" class="univ-fchip${v === defDir ? ' active' : ''}" data-xw-dir="${v}">${t}</button>`;
+    return b('above', band ? 'Above top' : 'Above') + b('below', band ? 'Below bottom' : 'Below') +
+      (band ? '' : b('either', 'Either'));
+  }
+
+  function _xwArrow(d) { return d === 'above' ? '▲' : d === 'below' ? '▼' : '▲▼'; }
+
+  // Popover for one target — a ladder level (levelId) or a chart price (price).
+  // anchor: a DOMRect-like {left, right, top, bottom}.
+  function _xwOpenPopAt({ ticker, levelId, price, defDir, anchor }) {
+    _xwClosePop();
+    if (!ticker || (levelId && !XW_LEVELS[levelId]) || (!levelId && !(price > 0))) return;
+    const band = !!(levelId && XW_LEVELS[levelId][1]);
+    const title = levelId ? XW_LEVELS[levelId][0] : '$' + _lvF2(price);
+    const mine = xwWatches.filter(w => w.status === 'active' && w.ticker === ticker &&
+      (levelId ? w.level_id === levelId : w.target_kind === 'price' && Math.abs(w.price - price) < 0.005));
+    const pop = document.createElement('div');
+    pop.id = 'xwPop';
+    pop.className = 'xw-pop';
+    pop.setAttribute('role', 'dialog');
+    pop.innerHTML =
+      `<div class="xw-pop-h">Watch <b>${_esc(ticker)}</b> · ${_esc(title)}</div>` +
+      (mine.length ? '<div class="xw-pop-mine">' + mine.map(w =>
+        `<div class="xw-pop-m"><span>${_xwArrow(w.direction)} ` +
+        `${w.rule === 'close_10m' ? '10m close' : 'live'} · ${w.repeat}${w.expires_at ? '' : ' · GTC'}</span>` +
+        `<button type="button" class="xw-del" data-xw-popdel="${w.id}" title="Delete">✕</button></div>`).join('') + '</div>' : '') +
+      '<div class="xw-pop-r"><span class="xw-pop-l">Crosses</span><span class="xw-seg">' +
+        _xwDirSeg(defDir, band) + '</span></div>' +
+      _xwOptsHtml('xwp') +
+      '<div class="xw-pop-err" id="xwErr" hidden></div>' +
+      '<div class="xw-pop-act"><span class="xw-sub">Alert only — no order</span>' +
+        '<button type="button" class="xw-btn" data-xw-cancel>Cancel</button>' +
+        '<button type="button" class="xw-btn xw-btn-pri" data-xw-create>Create</button></div>';
+    document.body.appendChild(pop);
+    const pw = pop.offsetWidth, ph = pop.offsetHeight;
+    pop.style.left = Math.max(8, Math.min(window.innerWidth - pw - 8, anchor.right - pw)) + 'px';
+    pop.style.top  = (anchor.bottom + ph + 8 < window.innerHeight ? anchor.bottom + 4
+                                                                  : Math.max(8, anchor.top - ph - 4)) + 'px';
+    pop.addEventListener('click', async e => {
+      const d = e.target.closest('[data-xw-dir]');
+      if (d) {
+        pop.querySelectorAll('[data-xw-dir]').forEach(b => b.classList.toggle('active', b === d));
+        return;
+      }
+      if (e.target.closest('[data-xw-cancel]')) { _xwClosePop(); return; }
+      const del = e.target.closest('[data-xw-popdel]');
+      if (del) {
+        del.disabled = true;
+        try { await _apiDelete('/api/watches/' + del.dataset.xwPopdel); _xwClosePop(); }
+        catch (err) { _xwPopErr(err.message || 'Delete failed'); del.disabled = false; }
+        xwLoadWatches();
+        return;
+      }
+      const c = e.target.closest('[data-xw-create]');
+      if (!c) return;
+      c.disabled = true;
+      const dir = pop.querySelector('[data-xw-dir].active')?.dataset.xwDir || defDir;
+      try {
+        await apiPost('/api/watches', { ticker, direction: dir, ..._xwReadOpts('xwp'),
+                                        ...(levelId ? { level_id: levelId } : { price }) });
+        _xwClosePop();
+        xwLoadWatches();
+      } catch (err) {
+        _xwPopErr(err.message || 'Could not create watch');
+        c.disabled = false;
+      }
+    });
+  }
+
+  function _xwOpenPop(btn) {          // 🔔 on a ladder row
+    const st = btn.dataset.xwState;
+    _xwOpenPopAt({ ticker: sigvLevelsTicker, levelId: btn.dataset.xwBell,
+                   defDir: st === 'above' ? 'below' : 'above', anchor: btn.getBoundingClientRect() });
+  }
+
+  // Chart right-click (js/chart.js deps.onWatchAt): a price watch at the clicked price.
+  function xwOnChartWatchAt(ticker, price, x, y, lastPx) {
+    if (!xwEnabled) return;
+    const defDir = lastPx != null && price < lastPx ? 'below' : 'above';
+    _xwOpenPopAt({ ticker, price, defDir, anchor: { left: x, right: x + 140, top: y, bottom: y } });
+  }
+
+  function _xwPopErr(msg) {
+    const el = document.getElementById('xwErr');
+    if (el) { el.textContent = msg; el.hidden = false; }
+  }
+
+  // ── My-watches form (Crossings view aside) ──
+  // Built once; the list below it re-renders without touching the form's inputs.
+  let xwfKind = 'price', xwfDirTouched = false, xwfLevels = null, xwfLevelsSeq = 0;
+
+  function _xwFormHtml() {
+    const lvOpts = Object.entries(XW_LEVELS).map(([id, [lbl]]) =>
+      `<option value="${id}">${_esc(lbl)}</option>`).join('');
+    return '<div class="xw-w-head">New watch</div>' +
+      '<div class="xw-pop-r"><span class="xw-pop-l">Ticker</span>' +
+        '<input type="text" id="xwfTicker" class="xw-in" maxlength="10" placeholder="AAPL" autocomplete="off" spellcheck="false">' +
+        '<span class="xw-sub" id="xwfLast"></span></div>' +
+      '<div class="xw-pop-r"><span class="xw-pop-l">Target</span><span class="xw-seg" id="xwfKind">' +
+        '<button type="button" class="univ-fchip active" data-xwf-kind="price">Price</button>' +
+        '<button type="button" class="univ-fchip" data-xwf-kind="level">Level</button></span></div>' +
+      '<div class="xw-pop-r" id="xwfPriceRow"><span class="xw-pop-l">Price</span>' +
+        '<input type="number" id="xwfPrice" class="xw-in" step="0.01" min="0" placeholder="0.00"></div>' +
+      '<div class="xw-pop-r" id="xwfLevelRow" hidden><span class="xw-pop-l">Level</span>' +
+        `<select id="xwfLevel">${lvOpts}</select></div>` +
+      '<div class="xw-pop-r"><span class="xw-pop-l">Crosses</span><span class="xw-seg" id="xwfDir">' +
+        _xwDirSeg('above', false) + '</span></div>' +
+      _xwOptsHtml('xwf') +
+      '<div class="xw-pop-err" id="xwfErr" hidden></div>' +
+      '<div class="xw-pop-act"><span class="xw-sub">Monitored tickers only · alert only</span>' +
+        '<button type="button" class="xw-btn xw-btn-pri" id="xwfCreate">Create</button></div>';
+  }
+
+  function _xwfBand() {
+    return xwfKind === 'level' && !!(XW_LEVELS[document.getElementById('xwfLevel').value] || [])[1];
+  }
+
+  function _xwfSyncDir() {
+    const seg = document.getElementById('xwfDir');
+    if (!seg) return;
+    const cur = seg.querySelector('[data-xw-dir].active')?.dataset.xwDir || 'above';
+    const band = _xwfBand();
+    const next = band && cur === 'either' ? 'above' : cur;
+    seg.innerHTML = _xwDirSeg(next, band);
+  }
+
+  function _xwfSetKind(k) {
+    xwfKind = k === 'level' ? 'level' : 'price';
+    document.querySelectorAll('#xwfKind [data-xwf-kind]').forEach(b =>
+      b.classList.toggle('active', b.dataset.xwfKind === xwfKind));
+    document.getElementById('xwfPriceRow').hidden = xwfKind !== 'price';
+    document.getElementById('xwfLevelRow').hidden = xwfKind !== 'level';
+    _xwfSyncDir();
+  }
+
+  // Current price + level values for the typed ticker, from /api/levels (display aid;
+  // the server validates the ticker against the monitored universe on create).
+  async function _xwfLoadLevels() {
+    const t = (document.getElementById('xwfTicker').value || '').trim().toUpperCase();
+    const seq = ++xwfLevelsSeq;
+    const last = document.getElementById('xwfLast');
+    const sel = document.getElementById('xwfLevel');
+    xwfLevels = null;
+    if (last) last.textContent = '';
+    sel.querySelectorAll('option').forEach(o => { o.textContent = XW_LEVELS[o.value][0]; o.disabled = false; });
+    if (!/^[A-Z][A-Z0-9.]{0,9}$/.test(t)) return;
+    let d;
+    try { d = await apiFetch('/api/levels?ticker=' + encodeURIComponent(t)); }
+    catch (_) { return; }
+    if (seq !== xwfLevelsSeq || !d || !Array.isArray(d.levels)) return;
+    xwfLevels = d;
+    if (last && _sigvNum(d.price) != null) last.textContent = 'last ' + _lvF2(d.price);
+    const byId = {};
+    d.levels.forEach(l => { if (l && l.id) byId[l.id] = l; });
+    sel.querySelectorAll('option').forEach(o => {
+      const l = byId[o.value], [lbl, band] = XW_LEVELS[o.value];
+      if (!l) { o.textContent = lbl + ' · n/a'; o.disabled = true; return; }
+      o.textContent = lbl + ' · ' + (band ? `${_lvF2(l.low)}–${_lvF2(l.high)}` : _lvF2(l.price));
+    });
+    if (sel.selectedOptions[0]?.disabled) {
+      const first = [...sel.options].find(o => !o.disabled);
+      if (first) sel.value = first.value;
+    }
+    _xwfAutoDir();
+  }
+
+  // Default direction from where price is vs the target, until the member picks one.
+  function _xwfAutoDir() {
+    if (xwfDirTouched || !xwfLevels) return;
+    const px = _sigvNum(xwfLevels.price);
+    if (px == null) return;
+    let tgt = null;
+    if (xwfKind === 'price') tgt = parseFloat(document.getElementById('xwfPrice').value);
+    else {
+      const l = xwfLevels.levels.find(x => x && x.id === document.getElementById('xwfLevel').value);
+      if (l) tgt = _lvIsBand(l) ? (px > _sigvNum(l.high) ? _sigvNum(l.low) : _sigvNum(l.high)) : _sigvNum(l.price);
+    }
+    if (!(tgt > 0)) return;
+    const dir = tgt < px ? 'below' : 'above';
+    document.querySelectorAll('#xwfDir [data-xw-dir]').forEach(b => b.classList.toggle('active', b.dataset.xwDir === dir));
+  }
+
+  function _xwfErr(msg) {
+    const el = document.getElementById('xwfErr');
+    if (el) { el.textContent = msg || ''; el.hidden = !msg; }
+  }
+
+  async function _xwfCreate() {
+    _xwfErr('');
+    const ticker = (document.getElementById('xwfTicker').value || '').trim().toUpperCase();
+    if (!ticker) { _xwfErr('Enter a ticker.'); return; }
+    const body = { ticker, direction: document.querySelector('#xwfDir [data-xw-dir].active')?.dataset.xwDir || 'above',
+                   ..._xwReadOpts('xwf') };
+    if (xwfKind === 'price') {
+      const p = parseFloat(document.getElementById('xwfPrice').value);
+      if (!(p > 0)) { _xwfErr('Enter a price above 0.'); return; }
+      body.price = Math.round(p * 100) / 100;
+    } else {
+      body.level_id = document.getElementById('xwfLevel').value;
+    }
+    const btn = document.getElementById('xwfCreate');
+    btn.disabled = true;
+    try {
+      await apiPost('/api/watches', body);
+      document.getElementById('xwfPrice').value = '';
+      document.getElementById('xwfNote').value = '';
+      xwfDirTouched = false;
+      xwLoadWatches();
+    } catch (err) {
+      _xwfErr(err.message || 'Could not create watch');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  function _xwBindForm(root) {
+    let tTimer = null;
+    root.addEventListener('click', e => {
+      const k = e.target.closest('[data-xwf-kind]');
+      if (k) { _xwfSetKind(k.dataset.xwfKind); _xwfAutoDir(); return; }
+      const d = e.target.closest('#xwfDir [data-xw-dir]');
+      if (d) {
+        xwfDirTouched = true;
+        root.querySelectorAll('#xwfDir [data-xw-dir]').forEach(b => b.classList.toggle('active', b === d));
+        return;
+      }
+      if (e.target.closest('#xwfCreate')) _xwfCreate();
+    });
+    root.querySelector('#xwfTicker').addEventListener('input', e => {
+      e.target.value = e.target.value.toUpperCase();
+      xwfDirTouched = false;
+      clearTimeout(tTimer);
+      tTimer = setTimeout(_xwfLoadLevels, 400);
+    });
+    root.querySelector('#xwfPrice').addEventListener('input', _xwfAutoDir);
+    root.querySelector('#xwfLevel').addEventListener('change', () => { _xwfSyncDir(); _xwfAutoDir(); });
+    root.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && e.target.matches('input')) { e.preventDefault(); _xwfCreate(); }
+    });
+  }
+
+  // Prefill the ticker from the Signals drawer's ticker when the form is empty.
+  function _xwfPrefill() {
+    const inp = document.getElementById('xwfTicker');
+    if (inp && !inp.value && sigvLevelsTicker) { inp.value = sigvLevelsTicker; _xwfLoadLevels(); }
+  }
+
+  document.addEventListener('click', e => {
+    const bell = e.target.closest('[data-xw-bell]');
+    if (bell) { e.preventDefault(); e.stopPropagation(); _xwOpenPop(bell); return; }
+    const pop = document.getElementById('xwPop');
+    if (pop && !pop.contains(e.target)) _xwClosePop();
+  }, true);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') _xwClosePop(); });
+
+  // ── toast ──
+  function _xwToast(ev) {
+    let box = document.getElementById('xwToasts');
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'xwToasts';
+      box.className = 'xw-toasts';
+      box.setAttribute('aria-live', 'assertive');
+      document.body.appendChild(box);
+    }
+    const up = ev.direction === 'above';
+    const t = document.createElement('div');
+    t.className = 'xw-toast';
+    t.innerHTML = `<div class="xw-toast-h">🔔 ${_esc(ev.ticker)} <span class="xw-dir ${up ? 'up' : 'dn'}">${up ? '▲ crossed above' : '▼ crossed below'}</span></div>` +
+      `<div>${_esc(ev.label || '')} · level ${_lvF2(ev.level_value)} · px ${_lvF2(ev.price)}</div>` +
+      `<div class="xw-sub">${_xwFmtTime(ev.ts)} ET · ${ev.rule === 'close_10m' ? '10m close' : 'live'}${ev.note ? ' · ' + _esc(ev.note) : ''}</div>`;
+    t.addEventListener('click', () => t.remove());
+    box.appendChild(t);
+    setTimeout(() => t.remove(), 15000);
   }
 
   async function loadSignalsToday() {
@@ -10881,6 +11462,7 @@
           (band && BAND[l.state] ? `<span class="lv-bstate">${BAND[l.state]}</span>` : '') + '</span>' +
         `<span class="lv-px">${val}</span>` +
         `<span class="lv-dist${pct > 0 ? ' up' : pct < 0 ? ' dn' : ''}">${_lvSigned(pct, '%')}<br>${_lvSigned(a, ' ATR')}</span>` +
+        `<span class="lv-bellc">${_xwBellHtml(l)}</span>` +
       '</div>';
     };
     const src = SIGV_PRICE_SRC_LBL[d.price_source] || d.price_source || '';
