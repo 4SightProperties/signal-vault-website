@@ -26,14 +26,15 @@
     // Near-level outline (+ amber line + tag). Turns on within the tight threshold and, with
     // hysteresis, stays on until price is back beyond the loose one. Replay results for
     // 2026-12-14 are in trading_system/HEADER_MARKET_CELLS.md.
-    NEAR_ON_ATR: 0.07,            // SPY/QQQ: on within 0.07 × daily ATR …
-    NEAR_OFF_ATR: 0.1,            // … off only beyond 0.1 × daily ATR
-    NEAR_ON_VIX_PCT: 0.007,       // VIX: on within 0.7 % of price …
-    NEAR_OFF_VIX_PCT: 0.01,       // … off only beyond 1 %
-    NEAR_HYSTERESIS: false,       // built; off — on 12-14 it raised outlined time to 42 / 66 / 38 %
+    // Spacing-based: the threshold depends on the level's type, not one band for all.
+    NEAR_ROUND_USD: 0.50,         // SPY/QQQ round numbers: within $0.50
+    NEAR_LEVEL_ATR: 0.04,         // SPY/QQQ cloud + GEX levels: within 0.04 × daily ATR
+    NEAR_VIX_PTS: 0.10,           // VIX, every level: within 0.10 points
+    NEAR_OFF_MULT: 1.5,           // hysteresis release = on-threshold × this (only when NEAR_HYSTERESIS)
+    NEAR_HYSTERESIS: false,
     NEAR_EXCLUDE: ['1h 5/12'],    // never trigger the outline (still drawn + listed in the popover)
     NEAR_HEAVY_ONLY: false,       // outline only heavy levels ($10 / 20-25-30 rounds, 34/50, 1d, GEX walls/flip)
-    NEAR_FALLBACK_PCT: 0.001,     // SPY/QQQ when ATR is unknown
+    NEAR_FALLBACK_PCT: 0.0005,    // SPY/QQQ cloud/GEX levels when ATR is unknown (× price)
     CROSS_TAG_MS: 5 * 60e3,       // "above/below <level>" shows for 5 min after a cross
     VIX_BANDS: [                  // upper bounds, exclusive except the last named band
       { name: 'calm',     below: 15 },
@@ -117,20 +118,25 @@
     return { above, below };
   }
 
-  // edge 'on' = tight threshold (turns the outline on), 'off' = loose (hysteresis release).
-  function nearThreshold(sym, price, atr, edge) {
-    const off = edge === 'off';
-    if (isVix(sym)) return price * (off ? C.NEAR_OFF_VIX_PCT : C.NEAR_ON_VIX_PCT);
-    const k = off ? C.NEAR_OFF_ATR : C.NEAR_ON_ATR;
-    return atr > 0 ? atr * k : price * C.NEAR_FALLBACK_PCT * k / C.NEAR_ON_ATR;
+  // Near threshold for one level. edge 'on' turns the outline on; 'off' is the hysteresis
+  // release (on × NEAR_OFF_MULT). VIX: fixed points. SPY/QQQ: rounds in dollars, cloud /
+  // GEX levels in ATR (a merged level uses the kind it kept: gex > mtf > round).
+  function nearThreshold(sym, price, atr, edge, level) {
+    let t;
+    if (isVix(sym)) t = C.NEAR_VIX_PTS;
+    else if (level && level.kind === 'round') t = C.NEAR_ROUND_USD;
+    else t = atr > 0 ? atr * C.NEAR_LEVEL_ATR : price * C.NEAR_FALLBACK_PCT;
+    return edge === 'off' ? t * C.NEAR_OFF_MULT : t;
   }
+
+  const thrOf = (thr, l) => typeof thr === 'function' ? thr(l) : thr;
 
   // Level within thr of price: closest wins; at equal distance the heavier one.
   function nearLevel(levels, price, thr) {
     let best = null;
     levels.forEach(l => {
       const d = Math.abs(l.price - price);
-      if (d > thr + 1e-9) return;
+      if (d > thrOf(thr, l) + 1e-9) return;
       if (!best || d < best.d - 1e-9 || (Math.abs(d - best.d) <= 1e-9 && (l.weight || 1) > (best.l.weight || 1))) best = { l, d };
     });
     return best ? best.l : null;
@@ -155,6 +161,7 @@
   // Crossing memory per symbol: state = {sides: {id: 'above'|'below'}, last: {level, dir, t}}.
   // A crossing is a side flip of a level that was already known; new level ids are
   // only recorded. Returns the tag to show: near-level first, else a <5-min-old cross.
+  // thrOn / thrOff: a number, or a function level → threshold (per-kind spacing).
   // Near: on within thrOn; with hysteresis the held level stays on until beyond thrOff
   // (a closer level inside thrOn takes the tag over without the outline going off).
   function updateTag(state, levels, price, thrOn, thrOff, now, opts) {
@@ -171,7 +178,7 @@
     let near = nearLevel(cands, price, thrOn);
     if (!near && o.NEAR_HYSTERESIS && state.held) {
       const h = cands.find(l => l.id === state.held);
-      if (h && Math.abs(h.price - price) <= thrOff + 1e-9) near = h;
+      if (h && Math.abs(h.price - price) <= thrOf(thrOff, h) + 1e-9) near = h;
     }
     state.held = near ? near.id : null;
     if (near) return { kind: 'near', level: near, text: tagText(near) };
@@ -258,7 +265,7 @@
     const price = lp.p, atr = d.atr;
     const levels = allLevels(sym, price, atr, d.levels);
     const nb = nearestAboveBelow(levels, price);
-    const thr = nearThreshold(sym, price, atr, 'on'), thrOff = nearThreshold(sym, price, atr, 'off');
+    const thr = l => nearThreshold(sym, price, atr, 'on', l), thrOff = l => nearThreshold(sym, price, atr, 'off', l);
     const buf = mergedBuffer(sym);
     const chg5 = changeOver(buf, now, C.SLOPE_WINDOW_MS);
     const tag = updateTag(st.tagState, levels, price, thr, thrOff, now);
@@ -391,8 +398,9 @@
     };
     h += '<div class="hc-pop-sec">Nearby levels</div>' + above.map(row).join('') +
       `<div class="hc-pop-lv hc-pop-px"><span>price</span><span>${v.price.toFixed(2)}</span></div>` + below.map(row).join('');
-    h += `<div class="hc-pop-note">Outline: on within ${isVix(sym) ? (C.NEAR_ON_VIX_PCT * 100).toFixed(1) + '% of price' : C.NEAR_ON_ATR + ' × daily ATR'} (±${v.thr.toFixed(2)}),` +
-      ` off beyond ±${v.thrOff.toFixed(2)}` +
+    h += `<div class="hc-pop-note">Outline: within ${isVix(sym) ? C.NEAR_VIX_PTS.toFixed(2) + ' pts of any level'
+        : '$' + C.NEAR_ROUND_USD.toFixed(2) + ' of a round number, ' + C.NEAR_LEVEL_ATR + ' × ATR (±' + v.thr({ kind: 'gex' }).toFixed(2) + ') of a cloud/GEX level'}` +
+      `${C.NEAR_HYSTERESIS ? `; off beyond ×${C.NEAR_OFF_MULT}` : ''}` +
       `${C.NEAR_EXCLUDE.length ? '; ' + esc(C.NEAR_EXCLUDE.join(', ')) + ' never triggers it' : ''}` +
       `${C.NEAR_HEAVY_ONLY ? '; heavy levels only' : ''}.</div>`;
     if (v.tag) h += `<div class="hc-pop-row">Tag: <b>${esc(v.tag.text)}</b>${v.tag.kind === 'cross' ? ' (crossed within the last 5 min)' : ''}</div>`;
