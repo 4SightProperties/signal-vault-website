@@ -1,2 +1,5 @@
 # Wrangler local dev state — never commit
 .wrangler/
+
+# Local browser harness + fixtures (dev only) — never deploy
+dev/
