@@ -78,16 +78,25 @@
       title: "High / low of the prior session's 5m bars starting 16:00–19:55 ET (Polygon extended hours)" },
     { key: 'pm',     label: 'Premarket H/L',                  kind: 'pm' },
     { key: 'vwap',   label: 'VWAP',                           kind: 'vwap' },
-    { key: 'gex',    label: 'GEX walls / flip (positioning)', kind: 'gex' },
+    { key: 'gex',    label: 'GEX walls / flip / magnet (positioning)', kind: 'gex',
+      title: 'Elite / admin. Call wall, put wall, gamma flip, magnet from options positioning — not signals. Faded = older than 20 min.' },
     { key: 'sr',     label: 'S/R pivot zones',                kind: 'sr_zone' },
     { key: 'round',  label: 'Round numbers',                  kind: 'round',
       title: 'SPY/QQQ every $5 ($10 heavier) · VIX whole numbers ≥ 18 (20/25/30… heavier), below 18 only 15 and 10 · ' +
              'other tickers the largest 1/2.5/5×10ⁿ step ≤ 2% of price (heavier at 5×/10×10ⁿ) · within ±3 daily ATR. Faint; heavy ones brighter.' },
+    // Higher-timeframe clouds as flat zone bands (latest value, top to bottom of the cloud) across
+    // the whole pane. The stepped 1h series on 10m (Layers ▸ 1h clouds) is separate and unchanged.
+    { key: 'z_h34_50', label: '1H 34/50 zone', ids: ['cloud_1h_34_50'], zone: '1H 34/50', sec: 'Cloud zones (latest, flat)' },
+    { key: 'z_d5_12',  label: 'Daily 5/12 zone',  ids: ['cloud_1d_5_12'],  zone: 'D 5/12' },
+    { key: 'z_d20_21', label: 'Daily 20/21 zone', ids: ['cloud_1d_20_21'], zone: 'D 20/21' },
+    { key: 'z_d34_50', label: 'Daily 34/50 zone', ids: ['cloud_1d_34_50'], zone: 'D 34/50' },
+    { key: 'z_d50_55', label: 'Daily 50/55 zone', ids: ['cloud_1d_50_55'], zone: 'D 50/55' },
   ];
   const LABEL_MODES = { near4: 'nearest 4', all: 'all', none: 'none' };
   const DEFAULT_LV = {
     on: { saty: true, atr1: true, atr075: false, pd: true, pdc: true, ah: true, pm: true, vwap: true, gex: false, sr: false,
-          round: false },                       // round numbers default OFF (Batch 1b)
+          round: false,                         // round numbers default OFF (Batch 1b)
+          z_h34_50: true, z_d5_12: true, z_d20_21: false, z_d34_50: false, z_d50_55: false },
     labels: 'near4',
   };
   // Layers popover rows (keys are DEFAULT_OVERLAYS keys); swatches come from STYLE.
@@ -124,16 +133,29 @@
       provisionalAlpha: 0.55,                   // forming-bar cloud segment
     },
     mtf: {                                      // stepped 1h clouds on 10m: faint fill + 1px edges
-      '5_12':  { up: 'rgba(34,197,94,0.05)', down: 'rgba(239,68,68,0.05)',
-                 upEdge: 'rgba(74,222,128,0.55)', downEdge: 'rgba(248,113,113,0.55)',
+      '5_12':  { up: 'rgba(34,197,94,0.035)', down: 'rgba(239,68,68,0.035)',
+                 upEdge: 'rgba(74,222,128,0.24)', downEdge: 'rgba(248,113,113,0.24)',
                  sw: ['#4ade80', '#f87171'] },
-      '34_50': { up: 'rgba(167,139,250,0.06)', down: 'rgba(167,139,250,0.06)',
-                 upEdge: 'rgba(167,139,250,0.55)', downEdge: 'rgba(167,139,250,0.55)',
+      '34_50': { up: 'rgba(167,139,250,0.04)', down: 'rgba(167,139,250,0.04)',
+                 upEdge: 'rgba(167,139,250,0.26)', downEdge: 'rgba(167,139,250,0.26)',
                  sw: ['#a78bfa', '#a78bfa'] },
       formingDash: [1.5, 3],                    // forming-hour step: dotted edges, no fill
     },
     zones: { fill: 'rgba(220,80,80,0.05)', border: 'rgba(220,80,80,0.55)',
              staleFill: 'rgba(120,120,130,0.04)', staleBorder: 'rgba(120,120,130,0.40)' },
+    // GEX positioning levels: their own category — not the 1px structural lines, not cloud fills.
+    // 3px dotted line (LWC SparseDotted) over a faint band, a solid filled pill (name + value) at
+    // the pane's right edge and a filled axis label in the same colour. Stale (> 20 min) →
+    // `staleAlpha` on line + band, hollow pill.
+    gex: { callWall: '#14b8a6', putWall: '#ec4899', flip: '#a1a1aa', magnet: '#8b5cf6',
+           width: 3, alpha: 0.95, lineStyle: 4, halo: 7, haloAlpha: 0.17, staleAlpha: 0.35, axisText: '#0b0e14' },
+    // Higher-timeframe cloud zone bands: faint fill + dashed hairline edges, tag in `c`.
+    htf: { cloud_1h_34_50: '#a78bfa', cloud_1d_5_12: '#e0b25c', cloud_1d_20_21: '#c98a5a',
+           cloud_1d_34_50: '#6aa5d8', cloud_1d_50_55: '#8a9bc4',
+           fillAlpha: 0.06, stale: '#5b6170' },        // no edge lines: the fill + an in-band label carry it
+    // Structural level lines are neutral and faint (dashed when labelled, dotted when not);
+    // the level's colour lives only in its right-edge label.
+    lines: { labeled: 'rgba(148,163,184,0.30)', unlabeled: 'rgba(148,163,184,0.14)', stale: 'rgba(91,97,112,0.30)' },
     levels: { saty: '#f5a524', pd: '#9aa0aa', pm: '#9aa0aa', vwap: '#d946ef', gex: '#8b5cf6',
               pdc: '#cbd5e1', ah: '#7dd3fc', round: '#64748b', roundHeavy: '#94a3b8',
               stale: '#5b6170', unlabeledAlpha: '55' },
@@ -162,11 +184,22 @@
     // Right-edge level tags: small boxed labels — rounded, tinted fill, 1px border in the
     // level colour, fixed padding on every side.
     tags: { font: '600 10px system-ui, -apple-system, Segoe UI, sans-serif', bg: 'rgba(11,14,20,0.92)',
-            height: 16, padX: 6, gap: 2, radius: 3, tint: 0.14, rightInset: 7 },     // clears the ATR strip
+            height: 16, padX: 6, gap: 4, radius: 3, tint: 0.07, borderAlpha: 0.45, rightInset: 7,   // clears the ATR strip
+            ghostBg: 'rgba(11,14,20,0.55)', ghostAlpha: 0.85,
+            pillFont: '700 10px system-ui, -apple-system, Segoe UI, sans-serif',
+            maxNames: 3 },                      // merged label: first 3 names, then "…" (hover has all)
   };
   // Cluster representative when levels merge: the line sits at that level's exact price.
-  const KIND_PRIORITY = ['gex', 'saty', 'vwap', 'pd', 'pdc', 'pm', 'ah', 'round'];
-  const LINE_KINDS    = ['saty', 'pd', 'pdc', 'ah', 'pm', 'gex', 'round'];   // drawn as price lines (VWAP is a curve)
+  const KIND_PRIORITY = ['saty', 'vwap', 'pd', 'pdc', 'pm', 'ah', 'round'];
+  const LINE_KINDS    = ['saty', 'pd', 'pdc', 'ah', 'pm', 'round'];   // structural price lines (VWAP is a curve; GEX own pass)
+  // GEX ids → pill name + STYLE.gex colour key, in merge-priority order.
+  const GEX_DEFS = {
+    gex_call_wall:    { name: 'CALL WALL', color: 'callWall' },
+    gex_put_wall:     { name: 'PUT WALL',  color: 'putWall' },
+    gex_gamma_flip:   { name: 'γ FLIP',    color: 'flip' },
+    gex_gamma_magnet: { name: 'MAGNET',    color: 'magnet' },
+  };
+  const GEX_STALE_MS = 20 * 60_000;     // GEX older than this draws faded, "stale" in the hover
   const SHORT_LABELS = {
     saty_call: 'Saty C', saty_put: 'Saty P', atr_upper_1: '+1 ATR', atr_lower_1: '−1 ATR',
     zone_upper_075: '+.75 ATR', zone_lower_075: '−.75 ATR', pd_high: 'PDH', pd_low: 'PDL',
@@ -198,6 +231,7 @@
   let atLine = null, atPrice = null;   // user-set "@ price" (survives tf changes, not ticker changes)
   let levelLines = [];
   let watchList = [], watchLines = [];   // the member's watches (dashboard.js setWatches) / their lines
+  let gexAllowed = false;      // setGexAccess(): Elite / admin only — Pro gets no GEX lines, pills or popover row
 
   let lower = _loadLower();    // {mode: 'vol'|'rvol'|'spread'|'vix'|null, vixInv}
   let lowerRefs = {};          // series living in pane 1 for the current mode
@@ -223,6 +257,31 @@
     };
   }
   function _el(id) { return document.getElementById(id); }
+  // '#rrggbb' + alpha → rgba()
+  function _rgba(hex, a) {
+    const n = parseInt(String(hex).slice(1), 16);
+    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+  }
+  // '#rrggbb' mixed toward '#rrggbb' by t (0 → a, 1 → b), as an opaque hex
+  function _mix(a, b, t) {
+    const x = parseInt(a.slice(1), 16), y = parseInt(b.slice(1), 16);
+    const ch = sh => Math.round(((x >> sh) & 255) * (1 - t) + ((y >> sh) & 255) * t);
+    return '#' + [16, 8, 0].map(sh => ch(sh).toString(16).padStart(2, '0')).join('');
+  }
+  // 350 → "350", 327.861 → "327.86"
+  function _fmtLv(p) { return Math.abs(p - Math.round(p)) < 0.005 ? String(Math.round(p)) : p.toFixed(2); }
+  // GEX level age from its as_of (null: unknown). Stale = older than GEX_STALE_MS; with no
+  // as_of, fall back to the server's own stale flag.
+  function _gexAgeMs(l) {
+    const t = l && l.as_of ? Date.parse(l.as_of) : NaN;
+    return Number.isFinite(t) ? Math.max(0, Date.now() - t) : null;
+  }
+  function _gexStale(l) { const a = _gexAgeMs(l); return a != null ? a > GEX_STALE_MS : !!(l && l.stale); }
+  function _fmtAge(ms) {
+    if (ms == null) return '';
+    const m = Math.round(ms / 60_000);
+    return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`;
+  }
 
   function _loadOverlays() {
     try {
@@ -288,8 +347,15 @@
     }
     return null;
   }
-  function _lvVisible(l) { const g = _lvGroup(l); return !!(g && lvPrefs.on[g]); }
+  function _lvVisible(l) {
+    const g = _lvGroup(l);
+    if (g === 'gex' && !gexAllowed) return false;
+    return !!(g && lvPrefs.on[g]);
+  }
   function _lvColor(key) {
+    const grp = LEVEL_GROUPS.find(g => g.key === key);
+    if (grp && grp.zone) return STYLE.htf[grp.ids[0]];
+    if (key === 'gex') return STYLE.gex.callWall;
     if (key === 'saty' || key === 'atr1' || key === 'atr075') return STYLE.levels.saty;
     if (key === 'round') return STYLE.levels.roundHeavy;
     if (key === 'sr') return STYLE.zones.border;
@@ -456,6 +522,9 @@
   class BgPrimitive {
     constructor() {
       this.breaks = []; this.pre = []; this.zones = []; this.tags = []; this._p = null; this.lastTags = [];
+      this.htf = [];          // {low, high, color} higher-timeframe cloud zone bands (full width)
+      this.halos = [];        // {price, r, fill} faint band around each GEX line
+      this.vwapTag = null;    // VWAP name tag (set by _renderVwap; joins the tag de-overlap)
       this.watermark = null;  // {text, sub} faint ticker in the pane background
       this.atr = null;        // {u1, u075, l075, l1, stale} | null
       this.session = null;    // {from, to, open} today's regular-session bar times | null
@@ -467,7 +536,8 @@
     // Zones / tags / breaks never stretch the price scale — autoscale follows the bars only.
     autoscaleInfo() { return null; }
     clear() {
-      this.breaks = []; this.pre = []; this.zones = []; this.tags = [];
+      this.breaks = []; this.pre = []; this.zones = []; this.tags = []; this.htf = []; this.halos = [];
+      this.vwapTag = null;
       this.atr = null; this.session = null; this.watermark = null;
       this.requestUpdate();
     }
@@ -546,6 +616,21 @@
           ctx.moveTo(0, Math.round(bot) + 0.5); ctx.lineTo(W, Math.round(bot) + 0.5);
           ctx.stroke();
         }
+        const Z = STYLE.htf;
+        for (const z of this.htf) {
+          const y1 = s.priceToCoordinate(z.high), y2 = s.priceToCoordinate(z.low);
+          if (y1 == null || y2 == null) continue;
+          const top = Math.min(y1, y2), bot = Math.max(y1, y2);
+          if (bot < -1 || top > H + 1) continue;
+          ctx.fillStyle = _rgba(z.color, Z.fillAlpha);
+          ctx.fillRect(0, top, W, Math.max(1, bot - top));
+        }
+        for (const h of this.halos) {
+          const y = s.priceToCoordinate(h.price);
+          if (y == null) continue;
+          ctx.fillStyle = h.fill;
+          ctx.fillRect(0, y - h.r, W, h.r * 2);
+        }
         ctx.strokeStyle = STYLE.sessionBreak;
         ctx.setLineDash(STYLE.sessionBreakDash);
         ctx.beginPath();
@@ -574,26 +659,42 @@
         ctx.globalAlpha = 1;
       });
     }
+    // Tag kinds: plain box `${text}  ${price}`; pill (GEX: rounded ends, bolder, own value
+    // text); band (zone label: centred on the visible part of [low, high], no price). `alpha`
+    // fades the whole tag (stale GEX). lastTags keeps hit boxes for the hover tooltip.
     _drawTags(target) {
-      if (!this._p || !this.tags.length) return;
+      const all = this.vwapTag ? this.tags.concat([this.vwapTag]) : this.tags;
+      if (!this._p || !all.length) { this.lastTags = []; return; }
       const s = this._p.series;
       const T = STYLE.tags;
       target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
-        ctx.font = T.font;
         ctx.textBaseline = 'middle';
+        const H = mediaSize.height;
         const items = [];
-        for (const tag of this.tags) {
-          const y = s.priceToCoordinate(tag.price);
-          if (y == null || y < -T.height || y > mediaSize.height + T.height) continue;
-          const text = `${tag.text}  ${tag.price.toFixed(2)}`;
-          items.push({ y, text, color: tag.color, w: ctx.measureText(text).width + T.padX * 2 });
+        for (const tag of all) {
+          let y;
+          if (tag.band) {
+            const ya = s.priceToCoordinate(tag.band[1]), yb = s.priceToCoordinate(tag.band[0]);
+            if (ya == null || yb == null) continue;
+            const top = Math.max(Math.min(ya, yb), 0), bot = Math.min(Math.max(ya, yb), H);
+            if (bot - top < 2) continue;                   // band is off the pane
+            y = (top + bot) / 2;
+          } else {
+            y = s.priceToCoordinate(tag.price);
+            if (y == null || y < -T.height || y > H + T.height) continue;
+          }
+          const text = tag.band ? tag.text : `${tag.text}  ${tag.priceText || tag.price.toFixed(2)}`;
+          ctx.font = tag.pill ? T.pillFont : T.font;
+          const padX = tag.pill ? T.padX + 2 : T.padX;
+          items.push({ y, text, color: tag.color, pill: !!tag.pill, hollow: !!tag.hollow, ghost: !!tag.ghost, alpha: tag.alpha == null ? 1 : tag.alpha,
+                       hover: tag.hover || '', padX, w: ctx.measureText(text).width + padX * 2 });
         }
         items.sort((a, b) => a.y - b.y);
         // de-overlap inside the pane: top-down push (each tag at least one step below the
         // previous, never above the pane), then bottom-up pull (never below the pane). The
         // tag moves; its leader line goes back to the level's true price.
         const step = T.height + T.gap;
-        const top0 = T.height / 2, bot0 = mediaSize.height - T.height / 2;
+        const top0 = T.height / 2, bot0 = H - T.height / 2;
         for (let i = 0; i < items.length; i++) {
           const prev = i ? items[i - 1].yy + step : top0;
           items[i].yy = Math.max(items[i].y, prev);
@@ -602,29 +703,47 @@
           const lim = i === items.length - 1 ? bot0 : items[i + 1].yy - step;
           items[i].yy = Math.min(items[i].yy, lim);
         }
-        this.lastTags = items.map(it => ({ y: it.y, yy: it.yy, h: T.height, text: it.text }));
-        const box = (x, y, w, h) => {
+        const box = (x, y, w, h, r) => {
           ctx.beginPath();
-          if (ctx.roundRect) ctx.roundRect(x, y, w, h, T.radius); else ctx.rect(x, y, w, h);
+          if (ctx.roundRect) ctx.roundRect(x, y, w, h, r); else ctx.rect(x, y, w, h);
         };
+        const hits = [];
         for (const it of items) {
           const x = Math.round(mediaSize.width - T.rightInset - it.w);
           const top = Math.round(it.yy - T.height / 2);
-          ctx.fillStyle = T.bg;                          // opaque base, then a tint of the level colour
-          box(x, top, it.w, T.height); ctx.fill();
-          ctx.globalAlpha = T.tint;
-          ctx.fillStyle = it.color;
-          box(x, top, it.w, T.height); ctx.fill();
-          ctx.globalAlpha = 1;
-          ctx.strokeStyle = it.color;
+          const r = it.pill ? T.height / 2 : T.radius;
           ctx.lineWidth = 1;
-          box(x + 0.5, top + 0.5, it.w - 1, T.height - 1); ctx.stroke();
+          ctx.strokeStyle = it.color;
+          if (it.ghost) {                                // zone label: no border, translucent base
+            ctx.globalAlpha = it.alpha;
+            ctx.fillStyle = T.ghostBg;
+            box(x, top, it.w, T.height, r); ctx.fill();
+          } else if (it.pill && !it.hollow) {            // GEX: solid filled pill, dark text (stale → hollow)
+            ctx.globalAlpha = it.alpha;
+            ctx.fillStyle = it.color;
+            box(x, top, it.w, T.height, r); ctx.fill();
+          } else {
+            ctx.globalAlpha = it.alpha;
+            ctx.fillStyle = T.bg;                        // opaque base, then a tint of the level colour
+            box(x, top, it.w, T.height, r); ctx.fill();
+            ctx.globalAlpha = T.tint * it.alpha;
+            ctx.fillStyle = it.color;
+            box(x, top, it.w, T.height, r); ctx.fill();
+            ctx.globalAlpha = T.borderAlpha * it.alpha;
+            box(x + 0.5, top + 0.5, it.w - 1, T.height - 1, Math.max(0, r - 0.5)); ctx.stroke();
+          }
           if (Math.abs(it.yy - it.y) > 1) {            // leader back to the true price
+            ctx.globalAlpha = 0.5 * it.alpha;
             ctx.beginPath(); ctx.moveTo(x, it.yy); ctx.lineTo(x - 6, it.y); ctx.stroke();
           }
-          ctx.fillStyle = it.color;
-          ctx.fillText(it.text, x + T.padX, top + T.height / 2 + 0.5);
+          ctx.globalAlpha = (it.ghost ? T.ghostAlpha : 1) * it.alpha;
+          ctx.font = it.pill ? T.pillFont : T.font;
+          ctx.fillStyle = it.pill && !it.hollow ? STYLE.gex.axisText : it.color;
+          ctx.fillText(it.text, x + it.padX, top + T.height / 2 + 0.5);
+          ctx.globalAlpha = 1;
+          hits.push({ y: it.y, yy: it.yy, h: T.height, x, w: it.w, text: it.text, hover: it.hover });
         }
+        this.lastTags = hits;
       });
     }
   }
@@ -685,7 +804,19 @@
     _buildLower();
     chart.subscribeClick(_safe(_onChartClick, 'chart click'));
     host.addEventListener('contextmenu', _safe(_onContextMenu, 'chart context menu'));
+    host.addEventListener('mousemove', _safe(_onTagHover, 'tag hover'));
+    host.addEventListener('mouseleave', () => { if (host.title) host.title = ''; });
     return true;
+  }
+
+  // Hover a right-edge tag / pill → native tooltip with its full detail (merged names, GEX age).
+  function _onTagHover(e) {
+    const host = _el('cockpitChart');
+    if (!host || !bg) return;
+    const r = host.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    const hit = bg.lastTags.find(t => x >= t.x && x <= t.x + t.w && Math.abs(y - t.yy) <= t.h / 2);
+    const tip = hit ? (hit.hover || hit.text) : '';
+    if (host.title !== tip) host.title = tip;
   }
 
   // ── watches (Phase 4) ───────────────────────────────────────────────────────
@@ -981,7 +1112,8 @@
     };
     h += ' <span class="cc-vix-sep">·</span> ' + cloud('cloud_10m_5_12', '10m') + ' ' + cloud('cloud_1h_5_12', '1h');
     // readout keeps its pre-Batch-1b kinds (no PDC / AH / round numbers)
-    const pts = d.levels.filter(l => l && ['saty', 'pd', 'pm', 'gex'].includes(l.kind) && _num(l.price) != null)
+    const pts = d.levels.filter(l => l && ['saty', 'pd', 'pm', 'gex'].includes(l.kind) && _num(l.price) != null &&
+                                (l.kind !== 'gex' || gexAllowed))
       .map(l => ({ p: _num(l.price), id: String(l.id || ''), label: String(l.label || ''), stale: !!l.stale }));
     const above = pts.filter(x => x.p > last).sort((a, b) => a.p - b.p)[0];
     const below = pts.filter(x => x.p < last).sort((a, b) => b.p - a.p)[0];
@@ -1239,9 +1371,17 @@
     }
     vwapSeries.forEach((s, i) => {
       const last = i === segs.length - 1;
-      s.applyOptions({ lastValueVisible: last, title: last ? 'VWAP' : '' });
+      // price stays on the axis; no in-pane series title — LWC draws that above every
+      // primitive, so it covered level tags. The name goes in the right-edge tag stack.
+      s.applyOptions({ lastValueVisible: last, title: '' });
       s.setData(segs[i] || []);
     });
+    if (bg) {
+      const seg = segs[segs.length - 1], lastPt = seg && seg[seg.length - 1];
+      bg.vwapTag = lastPt ? { price: lastPt.value, text: 'VWAP', color: STYLE.levels.vwap,
+        hover: `VWAP  ${lastPt.value.toFixed(2)}\nSession VWAP, anchored 04:00 ET` } : null;
+      bg.requestUpdate();
+    }
   }
 
   // Today's regular session on an intraday view: first/last bar time and whether it is
@@ -1276,22 +1416,69 @@
     return levelsData ? _num(levelsData.price) : null;
   }
 
+  // Merge sorted points within MERGE_PCT of price (chained from each cluster's first point —
+  // the same distance the tags de-overlap at). rank(p) picks the representative: the line
+  // sits at its exact price.
+  function _clusters(pts, ref, rank) {
+    const out = [];
+    for (const p of pts) {
+      const c = out[out.length - 1];
+      if (c && (p.price - c.items[0].price) / ref * 100 <= MERGE_PCT) c.items.push(p);
+      else out.push({ items: [p] });
+    }
+    for (const c of out) {
+      c.items.sort((x, y) => rank(x) - rank(y) || x.price - y.price);
+      c.rep = c.items[0];
+      c.price = c.rep.price;
+    }
+    return out;
+  }
+  // Merged label: names joined in rank order ("PDL · PDC · AHL"), duplicates once, "…" past
+  // STYLE.tags.maxNames. Returns [shortText, allNames].
+  function _joinNames(names) {
+    const u = [...new Set(names)];
+    const max = STYLE.tags.maxNames;
+    return [u.length > max ? u.slice(0, max).join(' · ') + ' …' : u.join(' · '), u];
+  }
+  function _shortName(p) {
+    if (p.kind === 'round') return 'Rnd';
+    return SHORT_LABELS[p.id] || p.label.slice(0, 14);
+  }
+
   function _drawLevels() {
     if (!candles) return;
     for (const pl of levelLines) { try { candles.removePriceLine(pl); } catch (_) { /* already gone */ } }
     levelLines = [];
     _drawWatches();                  // level watches track the latest level values
-    if (bg) { bg.zones = []; bg.tags = []; bg.atr = overlays.atrz ? _atrFromLevels() : null; }
+    if (bg) { bg.zones = []; bg.tags = []; bg.htf = []; bg.halos = []; bg.atr = overlays.atrz ? _atrFromLevels() : null; }
     _pushBreakevenTag();
     if (bg && atPrice != null) bg.tags.push({ price: atPrice, text: '@', color: STYLE.atPrice });
     if (!levelsData || levelsData.ticker !== ticker || !Array.isArray(levelsData.levels)) return;
     const px = _currentPrice();
     const levels = levelsData.levels.filter(l => l && typeof l === 'object' && _lvVisible(l));
+    const showLabels = lvPrefs.labels !== 'none';
 
     if (bg) {
       bg.zones = levels.filter(l => l.kind === 'sr_zone' && _num(l.low) != null && _num(l.high) != null)
         .map(l => ({ low: _num(l.low), high: _num(l.high), stale: !!l.stale }));
+      // higher-timeframe cloud zones: flat bands at the latest value + a right-edge name tag
+      for (const g of LEVEL_GROUPS) {
+        if (!g.zone || !lvPrefs.on[g.key]) continue;
+        const l = levels.find(x => x.id === g.ids[0]);
+        const lo = l ? _num(l.low) : null, hi = l ? _num(l.high) : null;
+        if (lo == null || hi == null) continue;
+        const color = l.stale ? STYLE.htf.stale : STYLE.htf[g.ids[0]];
+        bg.htf.push({ low: Math.min(lo, hi), high: Math.max(lo, hi), color });
+        if (showLabels) {
+          const dir = l.bullish === true ? ' · bullish' : l.bullish === false ? ' · bearish' : '';
+          bg.tags.push({ band: [Math.min(lo, hi), Math.max(lo, hi)], text: g.zone, color, ghost: true,
+            hover: `${g.label}: ${_fmtLv(Math.min(lo, hi))} – ${_fmtLv(Math.max(lo, hi))}${dir}` +
+                   (l.stale ? ' (stale)' : '') + '\nLatest value, drawn flat across the chart' });
+        }
+      }
     }
+    _drawGexLevels(levels, px, showLabels);
+
     const pts = levels
       .filter(l => LINE_KINDS.includes(l.kind) && _num(l.price) != null)
       .map(l => ({ price: _num(l.price), kind: l.kind, id: String(l.id || ''), label: String(l.label || ''), stale: !!l.stale,
@@ -1299,20 +1486,10 @@
       .sort((x, y) => x.price - y.price);
     if (!pts.length) return;
 
-    // merge within MERGE_PCT of price; the line sits at the representative level's price
     const ref = px || pts[pts.length - 1].price;
-    const clusters = [];
-    for (const p of pts) {
-      const c = clusters[clusters.length - 1];
-      if (c && (p.price - c.items[0].price) / ref * 100 <= MERGE_PCT) c.items.push(p);
-      else clusters.push({ items: [p] });
-    }
-    for (const c of clusters) {
-      const rank = p => { const i = KIND_PRIORITY.indexOf(p.kind); return i < 0 ? 99 : i; };
-      c.rep = c.items.slice().sort((x, y) => rank(x) - rank(y))[0];
-      c.price = c.rep.price;
-      c.stale = c.items.every(p => p.stale);
-    }
+    const rank = p => { const i = KIND_PRIORITY.indexOf(p.kind); return i < 0 ? 99 : i; };
+    const clusters = _clusters(pts, ref, rank);
+    for (const c of clusters) c.stale = c.items.every(p => p.stale);
     const labeled = new Set();
     if (lvPrefs.labels === 'all') clusters.forEach(c => labeled.add(c));
     else if (lvPrefs.labels === 'near4' && px != null) {
@@ -1324,15 +1501,48 @@
       const color = c.stale ? STYLE.levels.stale
         : c.rep.kind === 'round' ? (c.rep.heavy ? STYLE.levels.roundHeavy : STYLE.levels.round)
         : STYLE.levels[c.rep.kind];
+      const Ln = STYLE.lines;
       levelLines.push(candles.createPriceLine({
-        price: c.price, color: isLbl ? color : color + STYLE.levels.unlabeledAlpha, lineWidth: 1,
-        lineStyle: isLbl ? 0 : 1, axisLabelVisible: false, title: '',
+        price: c.price, color: c.stale ? Ln.stale : isLbl ? Ln.labeled : Ln.unlabeled, lineWidth: 1,
+        lineStyle: isLbl ? 2 : 1, axisLabelVisible: false, title: '',
       }));
       if (isLbl && bg) {
-        const name = c.rep.kind === 'round' ? 'Rnd' : (SHORT_LABELS[c.rep.id] || c.rep.label.slice(0, 14));
-        const text = name + (c.items.length > 1 ? ` ×${c.items.length}` : '');
-        bg.tags.push({ price: c.price, text, color });      // stale → faded colour
+        const [text] = _joinNames(c.items.map(_shortName));
+        const hover = c.items.map(p => `${p.label || _shortName(p)}  ${p.price.toFixed(2)}${p.stale ? ' (stale)' : ''}`).join('\n');
+        bg.tags.push({ price: c.price, text, color, hover });      // stale → faded colour
       }
+    }
+  }
+
+  // GEX positioning levels (Elite / admin; _lvVisible gates): own line treatment, a pill with
+  // name + value at the pane's right edge, and a filled axis label. Coinciding GEX levels
+  // merge among themselves ("γ FLIP · MAGNET 335"); they never merge into structural levels.
+  function _drawGexLevels(levels, px, showLabels) {
+    const G = STYLE.gex;
+    const pts = levels.filter(l => l.kind === 'gex' && GEX_DEFS[l.id] && _num(l.price) != null)
+      .map(l => ({ price: _num(l.price), id: l.id, stale: _gexStale(l), age: _gexAgeMs(l) }))
+      .sort((x, y) => x.price - y.price);
+    if (!pts.length) return;
+    const order = Object.keys(GEX_DEFS);
+    const clusters = _clusters(pts, px || pts[pts.length - 1].price, p => order.indexOf(p.id));
+    for (const c of clusters) {
+      const color = G[GEX_DEFS[c.rep.id].color];
+      const stale = c.items.every(p => p.stale);
+      const k = stale ? G.staleAlpha : 1;
+      levelLines.push(candles.createPriceLine({
+        price: c.price, color: _rgba(color, G.alpha * k), lineWidth: G.width, lineStyle: G.lineStyle, title: '',
+        // LWC paints the axis label opaque (alpha ignored) → fade a stale one by mixing toward the pane bg
+        axisLabelVisible: true, axisLabelColor: stale ? _mix(color, '#0b0e14', 0.55) : color, axisLabelTextColor: G.axisText,
+      }));
+      if (!bg) continue;
+      bg.halos.push({ price: c.price, r: G.halo, fill: _rgba(color, G.haloAlpha * k) });
+      if (!showLabels) continue;
+      const [text] = _joinNames(c.items.map(p => GEX_DEFS[p.id].name));
+      const age = c.rep.age;
+      const hover = c.items.map(p => `${GEX_DEFS[p.id].name}  ${p.price.toFixed(2)}`).join('\n') +
+        `\nGEX as of ${age != null ? _fmtAge(age) + ' ago' : 'unknown'}${stale ? ' — stale (older than 20 min)' : ''}` +
+        '\nDealer positioning, not a signal';
+      bg.tags.push({ price: c.price, text, priceText: _fmtLv(c.price), pill: true, hollow: stale, color, alpha: stale ? 0.65 : 1, hover });
     }
   }
 
@@ -1465,7 +1675,7 @@
         `Clouds: ${_esc(_basisLabel(pb))} bars · not signal basis</span>`;
     }
     const flip = byId.gex_gamma_flip;
-    if (!_el('ccGexChip') && flip && (flip.state === 'above' || flip.state === 'below') && _num(flip.price) != null) {
+    if (gexAllowed && !_el('ccGexChip') && flip && (flip.state === 'above' || flip.state === 'below') && _num(flip.price) != null) {
       h += chip(`lv-chip-gex${flip.stale ? ' lv-stale' : ''}`, `γ flip ${CHIP_STATE[flip.state][0]}`,
         `Gamma flip ${_num(flip.price).toFixed(2)}: ${CHIP_STATE[flip.state][1]} — dealer positioning, not a signal` +
         (flip.stale ? ' (stale)' : ''));
@@ -1735,8 +1945,10 @@
     if (!list) return;
     let h = '';
     for (const g of LEVEL_GROUPS) {
+      if (g.key === 'gex' && !gexAllowed) continue;          // Pro: no GEX row at all
+      if (g.sec) h += `<div class="cc-lv-sec">${_esc(g.sec)}</div>`;
       h += `<label class="cc-lv-opt"${g.title ? ` title="${_esc(g.title)}"` : ''}><input type="checkbox" data-lv="${g.key}"${lvPrefs.on[g.key] ? ' checked' : ''}>` +
-        `<span class="cc-lv-sw" style="background:${_lvColor(g.key)}"></span>${_esc(g.label)}</label>`;
+        `<span class="cc-lv-sw${g.zone ? ' cc-lv-sw-zone' : g.key === 'gex' ? ' cc-lv-sw-gex' : ''}" style="background:${_lvColor(g.key)}"></span>${_esc(g.label)}</label>`;
     }
     h += '<div class="cc-lv-labels" role="group" aria-label="Level labels"><span>Labels</span>';
     for (const [k, lbl] of Object.entries(LABEL_MODES)) {
@@ -1866,6 +2078,15 @@
 
     // "@ price": number sets the line (and fires onAtPrice if it changed); null clears.
     setAtPrice: _safe(function (p) { _setAtPrice(p, true); }, 'setAtPrice'),
+    // Elite / admin → GEX lines, pills and the Levels-popover row; Pro (default) → none.
+    setGexAccess: _safe(function (allowed) {
+      const next = !!allowed;
+      if (next === gexAllowed) return;
+      gexAllowed = next;
+      _applyLevelPrefs();
+      _renderStatus();
+      if (bg) bg.requestUpdate();
+    }, 'setGexAccess'),
     atPrice() { return atPrice; },
 
     // Chart internals for js/chart-protect.js (protective stop / TP lines): the LWC chart, the

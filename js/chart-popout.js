@@ -37,6 +37,9 @@
     // wsSend: the socket is the cockpit's (which subscribes to the same ticker), so report
     // the subscription as sent; forming bars arrive relayed over the channel.
     CockpitChart.init({ apiFetch, wsSend: () => true });
+    // GEX levels: Elite / admin only, same gate as the cockpit
+    apiFetch('/api/me').then(me => CockpitChart.setGexAccess(!!(me && (me.is_admin || me.tier === 'elite'))))
+      .catch(() => { /* stays off */ });
     // Protective stop / TP lines: read-only here in v1 (drag + commit live in the cockpit).
     if (window.CockpitProtect) window.CockpitProtect.init({ apiFetch, readOnly: true });
 

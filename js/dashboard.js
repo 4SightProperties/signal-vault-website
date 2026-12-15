@@ -167,7 +167,7 @@
   let focusGexCache        = null;  // /api/gex result for focused ticker (admin)
   // Analytics GEX FLIP cell: flip from /api/levels (same value the chart draws) +
   // admin/elite terrain line from /api/gex. Two async sources → one renderer.
-  let _gexCell = { levelsLoaded: false, flip: null, terrain: null, terrainStale: false };
+  let _gexCell = { levelsLoaded: false, lv: null, terrain: null };
   let matrixProjCache      = null;  // {levels, projResults} — for qty-only rerenders
   let payoutCurveCache     = null;  // range-mode response — for qty/as-of rerenders
   let chainAtr             = null;  // Wilder EWM ATR14 from _sr_atr_context at chain load
@@ -691,7 +691,7 @@
       return `
 <div class="pos-card${isClosingPending ? ' closing-pending' : ''}${cloudCls}" data-pos-id="${pos.position_id || ''}"${cloudTitleAttr}>
   <div class="pos-card-top">
-    <span class="pos-gex-dot" title="${gexDotTitle}">${gexDot}</span>
+    ${(isElite || isAdmin) ? `<span class="pos-gex-dot" title="${gexDotTitle}">${gexDot}</span>` : ''}
     <span class="pos-ticker">${pos.ticker || '?'}</span>
     <span class="pos-direction ${dir}">${dirLabel}</span>
   </div>
@@ -1655,6 +1655,8 @@
             return true;
           },
         });
+        // GEX lines / pills / popover row: Elite + admin only (same gate as /api/gex)
+        window.CockpitChart.setGexAccess(isAdmin || isElite);
       } else {
         console.warn('[chart] chart module not loaded');
       }
@@ -1956,7 +1958,8 @@
     if (!bodyEl) return;
 
     const igx = indexGex || {};
-    const gexRow = '<div class="flow-gex-row">' +
+    // /api/flow omits index_gex below Elite / admin — no GEX row at all then.
+    const gexRow = indexGex == null ? '' : '<div class="flow-gex-row">' +
       '<span class="flow-gex-label">GEX γ</span>' +
       ['SPY', 'QQQ', 'IWM'].map(tk => {
         const st  = igx[tk] || null;
@@ -2140,7 +2143,7 @@
   }
 
   function _resetAnalyticsCells() {
-    _gexCell = { levelsLoaded: false, flip: null, terrain: null, terrainStale: false };
+    _gexCell = { levelsLoaded: false, lv: null, terrain: null };
     ['ccImpliedChip', 'ccIvChip', 'ccPcChip', 'ccGexChip'].forEach(id => _setHdrChip(id, ''));
   }
 
@@ -5265,6 +5268,9 @@
       - parseFloat(_ps.paddingLeft)
       - parseFloat(_ps.paddingRight)
     );
+    // Hidden container (rail mode hides the chain cockpit: clientWidth 0 − padding < 0) → skip
+    // drawing; the OCO hooks above already ran, and the next render after it shows draws it.
+    if (!(W > 0)) return;
     const SVG_H = 116, AXIS_Y = 40;
     function toX(stockPrice) { return (stockPrice - minStkP) / stkSpan * W; }
 
@@ -9053,82 +9059,97 @@
     return Math.max(0, Math.round((exp - today) / 86_400_000));
   }
 
-  // ── Analytics strip GEX stat row ──────────────────────────────────────────
-  // Line 1: gamma flip from /api/levels (gex_gamma_flip — the same value the chart
-  // draws), "· stale" + faded cell when stale. Line 2 (admin/elite): terrain summary
-  // from /api/gex. _renderGexCell() composes both whichever arrives first.
+  // ── Header GEX summary chip ────────────────────────────────────────────────
+  // "GEX +$1.2B · Put $340 / Call $350 · 4m" — Elite / admin only (hidden for Pro).
+  // Walls + as_of from /api/levels (the same values the chart draws); net γ, regime and the
+  // wall/magnet distances from /api/gex. _renderGexCell() composes whichever has arrived.
+  // Older than 20 min → faded (lv-stale), "stale" in the tooltip — same rule as the chart.
+  const GEX_CHIP_STALE_MS = 20 * 60_000;
 
   function _gexFlipFromLevels(levelsPayload) {
     try {
       const levels = levelsPayload && Array.isArray(levelsPayload.levels) ? levelsPayload.levels : null;
       if (!levels || levelsPayload.ticker !== focusedTicker) return;
-      const f = levels.find(l => l && l.id === 'gex_gamma_flip');
-      const price = f ? parseFloat(f.price) : NaN;
+      const by = {};
+      levels.forEach(l => { if (l && l.kind === 'gex') by[l.id] = l; });
+      const lv = (id) => {
+        const l = by[id], p = l ? parseFloat(l.price) : NaN;
+        return Number.isFinite(p) ? { price: p, state: l.state || null, dist: Number.isFinite(l.dist_pct) ? l.dist_pct : null } : null;
+      };
+      const any = Object.values(by)[0];
       _gexCell.levelsLoaded = true;
-      _gexCell.flip = Number.isFinite(price) ? { price, stale: !!f.stale, state: f.state || null } : null;
+      _gexCell.lv = any ? {
+        pw: lv('gex_put_wall'), cw: lv('gex_call_wall'), flip: lv('gex_gamma_flip'), mag: lv('gex_gamma_magnet'),
+        asOf: any.as_of ? Date.parse(any.as_of) : NaN, stale: !!any.stale,
+      } : null;
       _renderGexCell();
     } catch (e) {
-      console.warn('[chart] GEX flip chip update failed:', e && e.message ? e.message : e);
+      console.warn('[chart] GEX chip update failed:', e && e.message ? e.message : e);
     }
   }
 
-  // "γ flip ▲ 271.50 · POS-γ" — ▲/▼ = price above / below the flip (from /api/levels);
-  // regime + walls/magnet with distances from /api/gex (admin / elite) in the tooltip.
+  // +1.24e9 → "+$1.2B", −3.4e8 → "−$340M"
+  function _fmtNetGex(v) {
+    const a = Math.abs(v), sgn = v >= 0 ? '+' : '−';
+    const t = a >= 1e9 ? (a / 1e9).toFixed(1) + 'B' : a >= 1e6 ? (a / 1e6).toFixed(a >= 1e8 ? 0 : 1) + 'M'
+            : a >= 1e3 ? (a / 1e3).toFixed(0) + 'K' : a.toFixed(1);
+    return `${sgn}$${t}`;
+  }
+  const _fmtLvP = p => Math.abs(p - Math.round(p)) < 0.005 ? String(Math.round(p)) : p.toFixed(2);
+  const _fmtAgeMs = ms => { const m = Math.round(ms / 60_000); return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`; };
+
   function _renderGexCell() {
     const el = document.getElementById('ccGexChip');
     if (!el) return;
-    const f = _gexCell.flip, g = _gexCell.terrain;
-    if (!f && !g) { _setHdrChip('ccGexChip', ''); return; }
-    const arrow = f && f.state === 'above' ? '▲ ' : f && f.state === 'below' ? '▼ ' : '';
+    const L = _gexCell.lv, g = _gexCell.terrain;
+    if (!(isElite || isAdmin) || (!L && !g)) { _setHdrChip('ccGexChip', ''); return; }
+    const num = v => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+    const pw = L && L.pw ? L.pw.price : num(g && g.put_wall);
+    const cw = L && L.cw ? L.cw.price : num(g && g.call_wall);
+    const mag = L && L.mag ? L.mag.price : num(g && g.gamma_magnet);
+    const net = num(g && g.net_gex_dir);
+    const asOf = L && Number.isFinite(L.asOf) ? L.asOf : (num(g && g.fetched_at) != null ? g.fetched_at * 1000 : null);
+    const age = asOf != null ? Math.max(0, Date.now() - asOf) : null;
+    const stale = age != null ? age > GEX_CHIP_STALE_MS : !!((L && L.stale) || (g && g.stale_exposure));
     const regime = g ? (g.regime === 'POS-gamma' ? 'POS-γ' : g.regime === 'NEG-gamma' ? 'NEG-γ' : '') : '';
-    const text = `γ flip ${f ? arrow + fmtPrice(f.price) : '—'}` + (regime ? ` · ${regime}` : '');
+
+    const parts = ['GEX' + (net != null ? ' ' + _fmtNetGex(net) : '')];
+    if (pw != null || cw != null) parts.push(`Put ${pw != null ? '$' + _fmtLvP(pw) : '—'} / Call ${cw != null ? '$' + _fmtLvP(cw) : '—'}`);
+    if (age != null) parts.push(_fmtAgeMs(age));
+
+    const dist = (key, l) => {
+      const d = num(g && g[key]) != null ? g[key] : (l && l.dist != null ? l.dist : null);
+      return d != null ? ` (${d >= 0 ? '+' : ''}${d.toFixed(1)}%)` : '';
+    };
     const tip = [];
-    if (f) {
-      tip.push(`Gamma flip ${fmtPrice(f.price)}` +
-        (f.state === 'above' ? ': price above' : f.state === 'below' ? ': price below' : '') + (f.stale ? ' (stale)' : ''));
+    if (regime) tip.push(regime === 'NEG-γ' ? 'NEG-γ — dealers amplify moves' : 'POS-γ — dealers dampen moves (pin)');
+    if (L && L.flip) {
+      tip.push(`γ flip $${_fmtLvP(L.flip.price)}` +
+        (L.flip.state === 'above' ? ' — price above' : L.flip.state === 'below' ? ' — price below' : ''));
     }
-    if (g) {
-      tip.push(g.regime === 'POS-gamma' ? 'POS-γ pin' : g.regime === 'NEG-gamma' ? 'NEG-γ amplify' : 'regime —');
-      tip.push(`Put wall ${g.pw} · Magnet ${g.mag} · Call wall ${g.cw} · net γ ${g.ng}`);
-      if (_gexCell.terrainStale) tip.push('exposure data stale');
-    }
+    tip.push([pw != null && `Put wall $${_fmtLvP(pw)}${dist('dist_to_put_wall_pct', L && L.pw)}`,
+              mag != null && `Magnet $${_fmtLvP(mag)}${dist('dist_to_magnet_pct', L && L.mag)}`,
+              cw != null && `Call wall $${_fmtLvP(cw)}${dist('dist_to_call_wall_pct', L && L.cw)}`].filter(Boolean).join(' · '));
+    if (net != null) tip.push(`Net γ ${_fmtNetGex(net)} per 1% move`);
+    if (age != null) tip.push(`As of ${_fmtAgeMs(age)} ago` + (stale ? ' — stale (older than 20 min)' : ''));
+    else if (stale) tip.push('Stale');
     tip.push('Dealer positioning, not a signal');
-    _setHdrChip('ccGexChip', text, tip.join('\n'), { stale: !!(f && f.stale) || _gexCell.terrainStale });
+    _setHdrChip('ccGexChip', parts.join(' · '), tip.filter(Boolean).join('\n'), { stale });
     el.classList.toggle('cc-gex-neg', regime === 'NEG-γ');
     el.classList.toggle('cc-gex-pos', regime === 'POS-γ');
   }
+  setInterval(() => { try { _renderGexCell(); } catch (_) { /* age refresh only */ } }, 30_000);
 
   async function loadGexFlipCell(ticker) {
-    if (!ticker) {
-      _gexCell.terrain = null; _gexCell.terrainStale = false;
-      _renderGexCell();
-      return;
-    }
+    if (!ticker) { _gexCell.terrain = null; _renderGexCell(); return; }
     try {
       const gex = await apiFetch(`/api/gex?ticker=${encodeURIComponent(ticker)}`);
       if (ticker !== focusedTicker) return;
       focusGexCache = (gex && gex.available) ? gex : null;
-      if (!gex || !gex.available) {
-        _gexCell.terrain = null; _gexCell.terrainStale = false;
-        _renderGexCell();
-        return;
-      }
-      const fmtLvl = (price, distPct) => {
-        if (price == null) return '—';
-        const d = distPct != null ? ` (${distPct >= 0 ? '+' : ''}${distPct.toFixed(1)}%)` : '';
-        return `$${price.toFixed(0)}${d}`;
-      };
-      _gexCell.terrain = {
-        regime: gex.regime,
-        pw: fmtLvl(gex.put_wall, gex.dist_to_put_wall_pct),
-        mag: fmtLvl(gex.gamma_magnet, gex.dist_to_magnet_pct),
-        cw: fmtLvl(gex.call_wall, gex.dist_to_call_wall_pct),
-        ng: gex.net_gex_dir != null ? (gex.net_gex_dir >= 0 ? '+' : '') + gex.net_gex_dir.toFixed(1) : '—',
-      };
-      _gexCell.terrainStale = !!gex.stale_exposure;
+      _gexCell.terrain = focusGexCache;
       _renderGexCell();
     } catch (_) {
-      _gexCell.terrain = null; _gexCell.terrainStale = false;
+      _gexCell.terrain = null;
       _renderGexCell();
     }
   }
@@ -9888,7 +9909,13 @@
       { key: 'gex_state',      label: 'GAMMA',    right: false,                width: '11%' },
       { key: 'gex_put_wall',   label: 'WALLS',    right: false,                width: '11%' },
       { key: 'rvol',           label: 'RVOL',     right: true,                 width: '7%'  },
-    ];
+    ].filter(c => (isElite || isAdmin) || (c.key !== 'gex_state' && c.key !== 'gex_put_wall'));
+    // Below Elite the server strips the GEX fields (/api/scan-universe), so the GAMMA and
+    // WALLS columns are dropped and the rest re-proportioned back to 100%.
+    if (!(isElite || isAdmin)) {
+      const _tot = COLS.reduce((n, c) => n + parseFloat(c.width), 0);
+      COLS.forEach(c => { c.width = (parseFloat(c.width) * 100 / _tot).toFixed(2) + '%'; });
+    }
 
     const colgroup = '<colgroup>' +
       COLS.map(c => `<col style="width:${c.width}">`).join('') +
