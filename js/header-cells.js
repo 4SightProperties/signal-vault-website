@@ -35,6 +35,11 @@
     NEAR_EXCLUDE: ['1h 5/12'],    // never trigger the outline (still drawn + listed in the popover)
     NEAR_HEAVY_ONLY: false,       // outline only heavy levels ($10 / 20-25-30 rounds, 34/50, 1d, GEX walls/flip)
     NEAR_FALLBACK_PCT: 0.0005,    // SPY/QQQ cloud/GEX levels when ATR is unknown (× price)
+    // Chart near-price emphasis (js/chart.js reads this): any level / zone band within
+    // NEAR_EMPHASIS_ATR × daily ATR of the live price gets a brighter tag + thicker line.
+    // Deliberately separate from NEAR_LEVEL_ATR (0.04, tuned for how often the header outline
+    // fires): the chart emphasis is visual only and wider. Decided 2026-12-15.
+    NEAR_EMPHASIS_ATR: 0.10,
     CROSS_TAG_MS: 5 * 60e3,       // "above/below <level>" shows for 5 min after a cross
     VIX_BANDS: [                  // upper bounds, exclusive except the last named band
       { name: 'calm',     below: 15 },

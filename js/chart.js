@@ -152,10 +152,11 @@
     // Higher-timeframe cloud zone bands: faint fill + dashed hairline edges, tag in `c`.
     htf: { cloud_1h_34_50: '#a78bfa', cloud_1d_5_12: '#e0b25c', cloud_1d_20_21: '#c98a5a',
            cloud_1d_34_50: '#6aa5d8', cloud_1d_50_55: '#8a9bc4',
-           fillAlpha: 0.06, stale: '#5b6170' },        // no edge lines: the fill + an in-band label carry it
+           fillAlpha: 0.06, nearFillAlpha: 0.10, nearEdgeAlpha: 0.45, stale: '#5b6170' },        // no edge lines: the fill + an in-band label carry it
     // Structural level lines are neutral and faint (dashed when labelled, dotted when not);
     // the level's colour lives only in its right-edge label.
-    lines: { labeled: 'rgba(148,163,184,0.30)', unlabeled: 'rgba(148,163,184,0.14)', stale: 'rgba(91,97,112,0.30)' },
+    lines: { labeled: 'rgba(148,163,184,0.30)', unlabeled: 'rgba(148,163,184,0.14)', stale: 'rgba(91,97,112,0.30)',
+             near: 'rgba(203,213,225,0.55)' },          // within the near-price threshold: brighter, 2px
     levels: { saty: '#f5a524', pd: '#9aa0aa', pm: '#9aa0aa', vwap: '#d946ef', gex: '#8b5cf6',
               pdc: '#cbd5e1', ah: '#7dd3fc', round: '#64748b', roundHeavy: '#94a3b8',
               stale: '#5b6170', unlabeledAlpha: '55' },
@@ -187,24 +188,28 @@
             height: 16, padX: 6, gap: 4, radius: 3, tint: 0.07, borderAlpha: 0.45, rightInset: 7,   // clears the ATR strip
             ghostBg: 'rgba(11,14,20,0.55)', ghostAlpha: 0.85,
             pillFont: '700 10px system-ui, -apple-system, Segoe UI, sans-serif',
-            maxNames: 3 },                      // merged label: first 3 names, then "…" (hover has all)
+            maxNames: 3,                        // merged label: first 3 names, then "…" (hover has all)
+            dot: 6, dotGap: 3,                  // merged: one dot per contained level, in its colour
+            nearOutline: 'rgba(241,245,249,0.70)' },   // near-price tag: full opacity + this 1px outline
   };
   // Cluster representative when levels merge: the line sits at that level's exact price.
   const KIND_PRIORITY = ['saty', 'vwap', 'pd', 'pdc', 'pm', 'ah', 'round'];
   const LINE_KINDS    = ['saty', 'pd', 'pdc', 'ah', 'pm', 'round'];   // structural price lines (VWAP is a curve; GEX own pass)
   // GEX ids → pill name + STYLE.gex colour key, in merge-priority order.
+  // Order = base-colour priority for a merged pill: wall > flip > magnet. `name` alone,
+  // `short` inside a merged pill ("PW · γ · MAG 632"), `full` in the hover.
   const GEX_DEFS = {
-    gex_call_wall:    { name: 'CALL WALL', color: 'callWall' },
-    gex_put_wall:     { name: 'PUT WALL',  color: 'putWall' },
-    gex_gamma_flip:   { name: 'γ FLIP',    color: 'flip' },
-    gex_gamma_magnet: { name: 'MAGNET',    color: 'magnet' },
+    gex_call_wall:    { name: 'CW',     short: 'CW',  full: 'Call wall',    color: 'callWall' },
+    gex_put_wall:     { name: 'PW',     short: 'PW',  full: 'Put wall',     color: 'putWall' },
+    gex_gamma_flip:   { name: 'γ flip', short: 'γ',   full: 'Gamma flip',   color: 'flip' },
+    gex_gamma_magnet: { name: 'MAG',    short: 'MAG', full: 'Gamma magnet', color: 'magnet' },
   };
   const GEX_STALE_MS = 20 * 60_000;     // GEX older than this draws faded, "stale" in the hover
   const SHORT_LABELS = {
     saty_call: 'Saty C', saty_put: 'Saty P', atr_upper_1: '+1 ATR', atr_lower_1: '−1 ATR',
     zone_upper_075: '+.75 ATR', zone_lower_075: '−.75 ATR', pd_high: 'PDH', pd_low: 'PDL',
     pm_high: 'PMH', pm_low: 'PML', vwap: 'VWAP', pd_close: 'PDC', ah_high: 'AHH', ah_low: 'AHL',
-    gex_call_wall: 'CW', gex_put_wall: 'PW', gex_gamma_flip: 'γ flip', gex_gamma_magnet: 'γ mag',
+    gex_call_wall: 'CW', gex_put_wall: 'PW', gex_gamma_flip: 'γ flip', gex_gamma_magnet: 'MAG',
   };
   const RIP_CELLS = [['cloud_10m_5_12', '5/12'], ['cloud_10m_34_50', '34/50']];        // 10m, as cells
   const RIP_DOTS  = [['1h', [['cloud_1h_5_12', '5/12'], ['cloud_1h_34_50', '34/50']]],   // higher tf, as dots
@@ -622,8 +627,12 @@
           if (y1 == null || y2 == null) continue;
           const top = Math.min(y1, y2), bot = Math.max(y1, y2);
           if (bot < -1 || top > H + 1) continue;
-          ctx.fillStyle = _rgba(z.color, Z.fillAlpha);
+          ctx.fillStyle = _rgba(z.color, z.near ? Z.nearFillAlpha : Z.fillAlpha);
           ctx.fillRect(0, top, W, Math.max(1, bot - top));
+          if (z.near) {                                  // near price: hairline edges
+            ctx.fillStyle = _rgba(z.color, Z.nearEdgeAlpha);
+            ctx.fillRect(0, Math.round(top), W, 1); ctx.fillRect(0, Math.round(bot) - 1, W, 1);
+          }
         }
         for (const h of this.halos) {
           const y = s.priceToCoordinate(h.price);
@@ -686,8 +695,12 @@
           const text = tag.band ? tag.text : `${tag.text}  ${tag.priceText || tag.price.toFixed(2)}`;
           ctx.font = tag.pill ? T.pillFont : T.font;
           const padX = tag.pill ? T.padX + 2 : T.padX;
-          items.push({ y, text, color: tag.color, pill: !!tag.pill, hollow: !!tag.hollow, ghost: !!tag.ghost, alpha: tag.alpha == null ? 1 : tag.alpha,
-                       hover: tag.hover || '', padX, w: ctx.measureText(text).width + padX * 2 });
+          const dots = Array.isArray(tag.dots) && tag.dots.length ? tag.dots : null;
+          const dotsW = dots ? dots.length * (T.dot + T.dotGap) + 1 : 0;
+          const near = !!tag.near;
+          items.push({ y, text, color: tag.color, pill: !!tag.pill, hollow: !!tag.hollow, ghost: !!tag.ghost && !near,
+                       alpha: near ? 1 : tag.alpha == null ? 1 : tag.alpha, near, dots, dotsW,
+                       hover: tag.hover || '', padX, w: ctx.measureText(text).width + padX * 2 + dotsW });
         }
         items.sort((a, b) => a.y - b.y);
         // de-overlap inside the pane: top-down push (each tag at least one step below the
@@ -736,12 +749,31 @@
             ctx.globalAlpha = 0.5 * it.alpha;
             ctx.beginPath(); ctx.moveTo(x, it.yy); ctx.lineTo(x - 6, it.y); ctx.stroke();
           }
+          if (it.near) {                                 // near price: subtle light outline
+            ctx.globalAlpha = 1;
+            ctx.strokeStyle = T.nearOutline;
+            box(x - 1.5, top - 1.5, it.w + 3, T.height + 3, r + 1.5); ctx.stroke();
+          }
+          if (it.dots) {                                 // merged: one dot per contained level
+            const cy = top + T.height / 2;
+            ctx.globalAlpha = it.alpha;
+            if (it.pill && !it.hollow) {                 // filled pill: dots sit in a dark well so a
+              ctx.fillStyle = T.bg;                      // dot in the pill's own colour still reads
+              box(x + it.padX - 3, top + 2.5, it.dotsW + 2, T.height - 5, (T.height - 5) / 2); ctx.fill();
+            }
+            let cx = x + it.padX + T.dot / 2;
+            for (const dc of it.dots) {
+              ctx.beginPath(); ctx.arc(cx, cy, T.dot / 2, 0, Math.PI * 2);
+              ctx.fillStyle = dc; ctx.fill();
+              cx += T.dot + T.dotGap;
+            }
+          }
           ctx.globalAlpha = (it.ghost ? T.ghostAlpha : 1) * it.alpha;
           ctx.font = it.pill ? T.pillFont : T.font;
           ctx.fillStyle = it.pill && !it.hollow ? STYLE.gex.axisText : it.color;
-          ctx.fillText(it.text, x + it.padX, top + T.height / 2 + 0.5);
+          ctx.fillText(it.text, x + it.padX + it.dotsW, top + T.height / 2 + 0.5);
           ctx.globalAlpha = 1;
-          hits.push({ y: it.y, yy: it.yy, h: T.height, x, w: it.w, text: it.text, hover: it.hover });
+          hits.push({ y: it.y, yy: it.yy, h: T.height, x, w: it.w, text: it.text, hover: it.hover, near: it.near });
         }
         this.lastTags = hits;
       });
@@ -1321,6 +1353,7 @@
     else if (!lastAll.length || f.t > lastAll[lastAll.length - 1].t) lastAll = lastAll.concat([f]);
     if (lowerRefs.vol || lowerRefs.rvol) _renderLower();
     _renderVwap();
+    if (_nearSignature() !== lastNearSig) _drawLevels();   // near-price emphasis follows the tick
   }
 
   // ── VWAP curve (04:00 ET anchor; server: engine/levels/vwap.py) ─────────────
@@ -1369,16 +1402,18 @@
         crosshairMarkerVisible: false, title: '', autoscaleInfoProvider: () => null,
       }));
     }
+    const lseg = segs[segs.length - 1], lastPt = lseg && lseg[lseg.length - 1];
+    const vNear = !!lastPt && _isNear(lastPt.value, _currentPrice(), _nearThr());
     vwapSeries.forEach((s, i) => {
       const last = i === segs.length - 1;
       // price stays on the axis; no in-pane series title — LWC draws that above every
       // primitive, so it covered level tags. The name goes in the right-edge tag stack.
-      s.applyOptions({ lastValueVisible: last, title: '' });
+      // Near price: thicker curve (2.5 vs 1.5).
+      s.applyOptions({ lastValueVisible: last, title: '', lineWidth: last && vNear ? 2.5 : 1.5 });
       s.setData(segs[i] || []);
     });
     if (bg) {
-      const seg = segs[segs.length - 1], lastPt = seg && seg[seg.length - 1];
-      bg.vwapTag = lastPt ? { price: lastPt.value, text: 'VWAP', color: STYLE.levels.vwap,
+      bg.vwapTag = lastPt ? { price: lastPt.value, text: 'VWAP', color: STYLE.levels.vwap, near: vNear,
         hover: `VWAP  ${lastPt.value.toFixed(2)}\nSession VWAP, anchored 04:00 ET` } : null;
       bg.requestUpdate();
     }
@@ -1440,10 +1475,46 @@
     const max = STYLE.tags.maxNames;
     return [u.length > max ? u.slice(0, max).join(' · ') + ' …' : u.join(' · '), u];
   }
+  function _lineColor(p) {
+    if (p.stale) return STYLE.levels.stale;
+    if (p.kind === 'round') return p.heavy ? STYLE.levels.roundHeavy : STYLE.levels.round;
+    return STYLE.levels[p.kind] || STYLE.levels.pd;
+  }
   function _shortName(p) {
     if (p.kind === 'round') return 'Rnd';
-    return SHORT_LABELS[p.id] || p.label.slice(0, 14);
+    return SHORT_LABELS[p.id] || p.label.slice(0, 10);
   }
+
+  // ── near-price emphasis ──────────────────────────────────────────────────────
+  // A level within NEAR_EMPHASIS_ATR × daily ATR of the live price draws brighter (full
+  // opacity + outline on its tag, slightly thicker line). The constant lives with the header
+  // cells' near thresholds (js/header-cells.js → C), one place for both.
+  function _nearThr() {
+    const HC = window.HeaderCells, k = HC && HC.C && HC.C.NEAR_EMPHASIS_ATR;
+    const atr = levelsData && levelsData.ticker === ticker ? _num(levelsData.atr) : null;
+    return k > 0 && atr > 0 ? k * atr : null;
+  }
+  function _isNear(price, px, thr) {
+    return thr != null && px != null && price != null && Math.abs(price - px) <= thr;
+  }
+  function _isNearBand(lo, hi, px, thr) {
+    return thr != null && px != null && px >= lo - thr && px <= hi + thr;
+  }
+  // Which visible levels are near right now, as a string: _updateFormingOnly redraws the
+  // level lines only when this changes (no redraw per tick otherwise).
+  function _nearSignature() {
+    if (!levelsData || levelsData.ticker !== ticker || !Array.isArray(levelsData.levels)) return '';
+    const px = _currentPrice(), thr = _nearThr();
+    if (thr == null || px == null) return '';
+    const out = [];
+    for (const l of levelsData.levels) {
+      if (!l || typeof l !== 'object' || !_lvVisible(l)) continue;
+      const p = _num(l.price), lo = _num(l.low), hi = _num(l.high);
+      if (p != null ? _isNear(p, px, thr) : lo != null && hi != null && _isNearBand(Math.min(lo, hi), Math.max(lo, hi), px, thr)) out.push(l.id);
+    }
+    return out.join(',');
+  }
+  let lastNearSig = '';
 
   function _drawLevels() {
     if (!candles) return;
@@ -1455,6 +1526,8 @@
     if (bg && atPrice != null) bg.tags.push({ price: atPrice, text: '@', color: STYLE.atPrice });
     if (!levelsData || levelsData.ticker !== ticker || !Array.isArray(levelsData.levels)) return;
     const px = _currentPrice();
+    const thr = _nearThr();
+    lastNearSig = _nearSignature();
     const levels = levelsData.levels.filter(l => l && typeof l === 'object' && _lvVisible(l));
     const showLabels = lvPrefs.labels !== 'none';
 
@@ -1468,16 +1541,17 @@
         const lo = l ? _num(l.low) : null, hi = l ? _num(l.high) : null;
         if (lo == null || hi == null) continue;
         const color = l.stale ? STYLE.htf.stale : STYLE.htf[g.ids[0]];
-        bg.htf.push({ low: Math.min(lo, hi), high: Math.max(lo, hi), color });
+        const near = _isNearBand(Math.min(lo, hi), Math.max(lo, hi), px, thr);
+        bg.htf.push({ low: Math.min(lo, hi), high: Math.max(lo, hi), color, near });
         if (showLabels) {
           const dir = l.bullish === true ? ' · bullish' : l.bullish === false ? ' · bearish' : '';
-          bg.tags.push({ band: [Math.min(lo, hi), Math.max(lo, hi)], text: g.zone, color, ghost: true,
+          bg.tags.push({ band: [Math.min(lo, hi), Math.max(lo, hi)], text: g.zone, color, ghost: true, near,
             hover: `${g.label}: ${_fmtLv(Math.min(lo, hi))} – ${_fmtLv(Math.max(lo, hi))}${dir}` +
                    (l.stale ? ' (stale)' : '') + '\nLatest value, drawn flat across the chart' });
         }
       }
     }
-    _drawGexLevels(levels, px, showLabels);
+    _drawGexLevels(levels, px, showLabels, thr);
 
     const pts = levels
       .filter(l => LINE_KINDS.includes(l.kind) && _num(l.price) != null)
@@ -1498,18 +1572,20 @@
     }
     for (const c of clusters) {
       const isLbl = labeled.has(c);
+      const near = c.items.some(p => _isNear(p.price, px, thr));
       const color = c.stale ? STYLE.levels.stale
         : c.rep.kind === 'round' ? (c.rep.heavy ? STYLE.levels.roundHeavy : STYLE.levels.round)
         : STYLE.levels[c.rep.kind];
       const Ln = STYLE.lines;
       levelLines.push(candles.createPriceLine({
-        price: c.price, color: c.stale ? Ln.stale : isLbl ? Ln.labeled : Ln.unlabeled, lineWidth: 1,
+        price: c.price, color: c.stale ? Ln.stale : near ? Ln.near : isLbl ? Ln.labeled : Ln.unlabeled, lineWidth: near ? 2 : 1,
         lineStyle: isLbl ? 2 : 1, axisLabelVisible: false, title: '',
       }));
       if (isLbl && bg) {
         const [text] = _joinNames(c.items.map(_shortName));
         const hover = c.items.map(p => `${p.label || _shortName(p)}  ${p.price.toFixed(2)}${p.stale ? ' (stale)' : ''}`).join('\n');
-        bg.tags.push({ price: c.price, text, color, hover });      // stale → faded colour
+        const dots = c.items.length > 1 ? c.items.slice(0, STYLE.tags.maxNames).map(_lineColor) : null;
+        bg.tags.push({ price: c.price, text, color, hover, dots, near });      // stale → faded colour
       }
     }
   }
@@ -1517,7 +1593,7 @@
   // GEX positioning levels (Elite / admin; _lvVisible gates): own line treatment, a pill with
   // name + value at the pane's right edge, and a filled axis label. Coinciding GEX levels
   // merge among themselves ("γ FLIP · MAGNET 335"); they never merge into structural levels.
-  function _drawGexLevels(levels, px, showLabels) {
+  function _drawGexLevels(levels, px, showLabels, thr) {
     const G = STYLE.gex;
     const pts = levels.filter(l => l.kind === 'gex' && GEX_DEFS[l.id] && _num(l.price) != null)
       .map(l => ({ price: _num(l.price), id: l.id, stale: _gexStale(l), age: _gexAgeMs(l) }))
@@ -1528,21 +1604,25 @@
     for (const c of clusters) {
       const color = G[GEX_DEFS[c.rep.id].color];
       const stale = c.items.every(p => p.stale);
-      const k = stale ? G.staleAlpha : 1;
+      const near = c.items.some(p => _isNear(p.price, px, thr));
+      const k = stale && !near ? G.staleAlpha : 1;
       levelLines.push(candles.createPriceLine({
-        price: c.price, color: _rgba(color, G.alpha * k), lineWidth: G.width, lineStyle: G.lineStyle, title: '',
+        price: c.price, color: _rgba(color, G.alpha * k), lineWidth: near ? G.width + 1 : G.width, lineStyle: G.lineStyle, title: '',
         // LWC paints the axis label opaque (alpha ignored) → fade a stale one by mixing toward the pane bg
         axisLabelVisible: true, axisLabelColor: stale ? _mix(color, '#0b0e14', 0.55) : color, axisLabelTextColor: G.axisText,
       }));
       if (!bg) continue;
       bg.halos.push({ price: c.price, r: G.halo, fill: _rgba(color, G.haloAlpha * k) });
       if (!showLabels) continue;
-      const [text] = _joinNames(c.items.map(p => GEX_DEFS[p.id].name));
+      const merged = c.items.length > 1;
+      const [text] = _joinNames(c.items.map(p => merged ? GEX_DEFS[p.id].short : GEX_DEFS[p.id].name));
+      const dots = merged ? c.items.slice(0, STYLE.tags.maxNames).map(p => G[GEX_DEFS[p.id].color]) : null;
       const age = c.rep.age;
-      const hover = c.items.map(p => `${GEX_DEFS[p.id].name}  ${p.price.toFixed(2)}`).join('\n') +
+      const hover = c.items.map(p => `${GEX_DEFS[p.id].full}  ${p.price.toFixed(2)}`).join('\n') +
         `\nGEX as of ${age != null ? _fmtAge(age) + ' ago' : 'unknown'}${stale ? ' — stale (older than 20 min)' : ''}` +
         '\nDealer positioning, not a signal';
-      bg.tags.push({ price: c.price, text, priceText: _fmtLv(c.price), pill: true, hollow: stale, color, alpha: stale ? 0.65 : 1, hover });
+      bg.tags.push({ price: c.price, text, priceText: _fmtLv(c.price), pill: true, hollow: stale, color,
+                     alpha: stale && !near ? 0.65 : 1, hover, dots, near });
     }
   }
 
