@@ -524,8 +524,32 @@
     return b && p ? { price: p, band: { low: b.low, high: b.high, stale: !!b.stale } } : null;
   }
 
+  // ── ATR used (true range) — ONE function for every surface: the chart's gauge, the
+  // Signals rows and the cockpit signal cards. Display only.
+  //   DTR = max(session high, prior close) − min(session low, prior close)   (gap counts)
+  //   frac = DTR / ATR, ATR = the fixed daily ATR14 from completed daily bars.
+  // Independent of the ATR zones, which stay anchored to the prior close all day.
+  // src: an /api/levels payload or an /api/cloud-strip row (same fields: prior_close,
+  // day_high, day_low, atr; day_range_pct is the server's value of the same formula and is
+  // the fallback when prior_close is missing). → {frac, dtr, atr, trHigh, trLow} | null
+  // (null before the open — no session range — or without a daily ATR).
+  const _n = v => { const x = typeof v === 'number' ? v : parseFloat(v); return Number.isFinite(x) ? x : null; };
+  function atrUsedTR(src) {
+    if (!src) return null;
+    const a = _n(src.atr), hi = _n(src.day_high), lo = _n(src.day_low), pc = _n(src.prior_close);
+    if (!(a > 0)) return null;
+    if (hi == null || lo == null || pc == null) {
+      const f = _n(src.day_range_pct);
+      return f == null ? null : { frac: f, dtr: f * a, atr: a, trHigh: null, trLow: null };
+    }
+    const trHigh = Math.max(hi, pc), trLow = Math.min(lo, pc);
+    const dtr = trHigh - trLow;
+    return { frac: dtr / a, dtr, atr: a, trHigh, trLow };
+  }
+
   const api = {
     livePriceOf, tapeInput,
+    atrUsedTR,
     C, roundLevels, mergeLevels, allLevels, nearestAboveBelow, nearThreshold, nearLevel, tagText,
     updateTag, outlineCandidates, vixBand, changeOver, divergence, slope, cloudState, fmtLevel,
     init, setData, onTick, renderAll, select, onSelect: null,

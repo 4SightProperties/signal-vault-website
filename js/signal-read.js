@@ -10,7 +10,7 @@
 //   stepIndex   ↑/↓ list stepping
 //   Batch 1b:
 //   setupName   internal setup_type → readable name (SETUP_NAMES, the one mapping table)
-//   atrUsed     today's high − low / daily ATR → amber ≥ 75 %, EXHAUSTED ≥ 100 %
+//   atrUsed     today's true range (gap counts) / daily ATR → amber ≥ 75 %, EXHAUSTED ≥ 100 %
 //   cloudSpread 10m 5/12 width / price (%)
 //   flowNet     <7DTE flow row → signed premium estimate (premium × aggressor lean)
 //   nextClose   seconds to the next ET 10-minute boundary in regular hours
@@ -73,7 +73,8 @@
   }
 
   // ── ATR used ───────────────────────────────────────────────────────────────
-  // frac = day_range_pct (today's high − low / daily ATR, a ratio). → {pct, state};
+  // frac = day_range_pct (today's TRUE range / daily ATR, a ratio: max(high, prior close) −
+  // min(low, prior close), so an opening gap counts). → {pct, state};
   // state 'ok' | 'warn' (≥ 75 %) | 'exhausted' (≥ 100 %) | null (no data).
   function atrUsed(frac) {
     const f = num(frac);
@@ -85,14 +86,20 @@
     return (u.state === 'exhausted' ? 'EXHAUSTED ' : 'ATR ') + Math.round(u.pct) + '%';
   }
   function atrUsedTip(u, strip) {
-    const hi = strip ? num(strip.day_high) : null, lo = strip ? num(strip.day_low) : null, a = strip ? num(strip.atr) : null;
-    let s = "ATR used: today's session range (high − low) ÷ daily ATR (Wilder 14, prior sessions). ";
+    const g = k => (strip ? num(strip[k]) : null);
+    const pc = g('prior_close');
+    let hi = g('day_high'), lo = g('day_low');
+    if (pc != null && hi != null && lo != null) { hi = Math.max(hi, pc); lo = Math.min(lo, pc); }
+    else { hi = g('tr_high'); lo = g('tr_low'); }
+    const a = g('atr');
+    let s = "ATR used: today's true range ÷ daily ATR14 (prior sessions) — independent of the close-anchored " +
+            'ATR zones. True range = max(session high, prior close) − min(session low, prior close), so an opening gap counts. ';
     if (hi != null && lo != null && a != null) {
-      s += 'High ' + hi.toFixed(2) + ' − low ' + lo.toFixed(2) + ' = ' + (hi - lo).toFixed(2) + ' ÷ ATR ' + a.toFixed(2) +
+      s += 'DTR ' + hi.toFixed(2) + ' − ' + lo.toFixed(2) + ' = ' + (hi - lo).toFixed(2) + ' ÷ ATR ' + a.toFixed(2) +
            ' = ' + (u && u.pct != null ? Math.round(u.pct) + '%' : '—') + '. ';
     }
     return s + 'Amber ≥ ' + (C.ATR_WARN * 100) + '%, red EXHAUSTED ≥ ' + (C.ATR_EXHAUSTED * 100) + '%. ' +
-      "Same source as the chart's ATR gauge (regular-session bars; /api/levels day_range_pct).";
+      "Same value as the chart's DTR gauge (regular-session bars; /api/levels).";
   }
 
   // ── cloud spread ───────────────────────────────────────────────────────────

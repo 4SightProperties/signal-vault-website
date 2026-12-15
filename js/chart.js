@@ -586,8 +586,8 @@
     _atrBands() {
       const a = this.atr;
       if (!a) return [];
-      return [[Infinity, a.u1, 'hot', 'beyond +1 ATR'], [a.u1, a.u075, 'warn', '+0.75–1 ATR'],
-              [a.l075, a.l1, 'warn', '−0.75–1 ATR'], [a.l1, -Infinity, 'hot', 'beyond −1 ATR']];
+      return [[Infinity, a.u1, 'hot', 'beyond +1 ATR'], [a.u1, a.u075, 'warn', '0.75–1 ATR from close'],
+              [a.l075, a.l1, 'warn', '0.75–1 ATR from close'], [a.l1, -Infinity, 'hot', 'beyond −1 ATR']];
     }
     // Hover text for the ATR band (shading or right-edge strip) under pane y, or ''.
     atrHover(y, x, W) {
@@ -598,10 +598,10 @@
       // the shading only spans today's session; the strip is always there
       if (x < W - STYLE.atrZones.stripW - 6 && !this._inSessionX(x, W)) return '';
       const st = a.stale ? ' (stale)' : '';
-      if (p >= a.u1) return `Beyond +1 ATR: above ${f(a.u1)}${st}`;
-      if (p >= a.u075) return `+0.75–1 ATR: ${f(a.u075)} – ${f(a.u1)}${st}`;
-      if (p <= a.l1) return `Beyond −1 ATR: below ${f(a.l1)}${st}`;
-      if (p <= a.l075) return `−0.75–1 ATR: ${f(a.l1)} – ${f(a.l075)}${st}`;
+      // the levels are prior close ± k·ATR, so the close and ATR are their midpoint / half-span
+      const pc = (a.u1 + a.l1) / 2, atr = (a.u1 - a.l1) / 2;
+      if (p >= a.u1 || p <= a.l1) return `Prior close ${f(pc)} ± beyond 1 ATR (${f(atr)})${st}`;
+      if (p >= a.u075 || p <= a.l075) return `Prior close ${f(pc)} ± 0.75–1 ATR (${f(atr)})${st}`;
       return '';
     }
     _inSessionX(x, W) {
@@ -1952,15 +1952,20 @@
     el.innerHTML = '<div class="lv-chips">' + h + _dayRangeHtml() + '</div>';
   }
 
-  // "57% of ATR · range $4.20 / $7.35" — yellow ≥ 75 %, red ≥ 100 %.
+  // ATR-used gauge: "DTR 103% of ATR" — today's TRUE range ÷ the fixed daily ATR14, yellow
+  // ≥ 75 %, red ≥ 100 %. HeaderCells.atrUsedTR is the one function the Signals rows and
+  // cockpit signal cards use too. Not tied to the ATR zones (prior close ± ATR, fixed).
   function _dayRangeHtml() {
     if (!levelsData || levelsData.ticker !== ticker) return '';      // bars can land before levels
-    const atr = _num(levelsData.atr), frac = _num(levelsData.day_range_pct);
-    if (atr == null || frac == null || atr <= 0) return '';
-    const pct = frac * 100;
+    const HC = window.HeaderCells;
+    const u = HC && HC.atrUsedTR ? HC.atrUsedTR(levelsData) : null;
+    if (!u) return '';
+    const pct = u.frac * 100;
     const cls = pct >= 100 ? 'cc-dr-hot' : pct >= 75 ? 'cc-dr-warn' : '';
-    const text = `${Math.round(pct)}% ATR $${(frac * atr).toFixed(2)}/${atr.toFixed(2)}`;
-    const tip = `${Math.round(pct)}% of ATR — today's high−low range $${(frac * atr).toFixed(2)} of the daily ATR $${atr.toFixed(2)}`;
+    const text = `DTR ${Math.round(pct)}% of ATR`;
+    const tip = "Today's true range ÷ daily ATR14 — independent of the close-anchored zones.\n" +
+      `DTR ${u.dtr.toFixed(2)} / ATR ${u.atr.toFixed(2)} = ${Math.round(pct)}% · ` +
+      'DTR = max(session high, prior close) − min(session low, prior close), so a gap counts';
     return `<span class="cc-dr ${cls}" title="${_esc(tip)}">` +
       `<span class="cc-dr-bar"><span class="cc-dr-fill" style="width:${Math.min(100, Math.max(0, pct)).toFixed(0)}%"></span></span>` +
       `${_esc(text)}</span>`;

@@ -170,11 +170,13 @@
   let _gexCell = { levelsLoaded: false, lv: null, terrain: null };
   let matrixProjCache      = null;  // {levels, projResults} — for qty-only rerenders
   let payoutCurveCache     = null;  // range-mode response — for qty/as-of rerenders
-  let chainAtr             = null;  // Wilder EWM ATR14 from _sr_atr_context at chain load
-  let chainDayRange        = null;  // today's RTH hi-lo range; updated on ↻ via chain/quote
-  let chainDayOpen         = null;  // today's session open — first RTH bar open from Polygon (same basis as chainDayRange)
-  let chainDayHigh         = null;  // session high from Polygon (same basis as chainDayRange)
-  let chainDayLow          = null;  // session low from Polygon (same basis as chainDayRange)
+  // Cockpit ATR state — ONE source with the chart's DTR gauge (/api/levels via chain.py
+  // _compute_atr_ohlc): ATR14 of completed daily bars (fixed all day) and today's TRUE range.
+  let chainAtr             = null;  // Wilder ATR14, completed daily bars (= /api/levels atr)
+  let chainDayRange        = null;  // DTR = chainDayHigh − chainDayLow; updated on ↻ via chain/quote
+  let chainDayOpen         = null;  // today's regular-session open
+  let chainDayHigh         = null;  // TR high = max(session high, prior close)
+  let chainDayLow          = null;  // TR low  = min(session low, prior close)
   let lastRiskLeft         = null;  // latest risk_left.value from regime poll; null until first poll
   let _armedRefreshTimer   = null;  // interval handle — ticks refreshArmedContext every 30s while armed (fast bid/ask loop: _quoteLoopTimer)
   let _armedQuoteRefreshing = false; // in-flight guard — prevents overlapping /api/chain/quote calls
@@ -1647,7 +1649,7 @@
         window.CockpitChart.init({
           apiFetch,
           esc: _esc,
-          onLevels: _gexFlipFromLevels,
+          onLevels: (p) => { _cockpitTrFromLevels(p); _gexFlipFromLevels(p); },
           onAtPrice: _onChartAtPrice,
           watchesEnabled: () => xwEnabled === true,
           onWatchAt: xwOnChartWatchAt,
@@ -3094,8 +3096,9 @@
     const atrMultiple     = srCtx.atr_multiple      != null ? srCtx.atr_multiple     : null;
 
     // Module-level ATR state for the projection matrix Rem ATR column.
-    // sr_atr is the daily Wilder EWM ATR14 — constant all session; guard > 0 against bad fetches.
-    // day_range grows intraday and is refreshed on every ↻ via chain/quote.
+    // sr_atr = Wilder ATR14 of completed daily bars (/api/levels) — constant all session;
+    // guard > 0 against bad fetches. day_range = today's true range (gap counts), refreshed
+    // on every ↻ via chain/quote. Rem ATR, _remAtrDemand, reach and the target seeds use these.
     chainAtr      = (srCtx.sr_atr > 0) ? srCtx.sr_atr : null;
     chainDayRange = srCtx.day_range ?? null;
     chainDayOpen  = srCtx.day_open  ?? null;
@@ -5280,8 +5283,12 @@
     const SVG_H = 116, AXIS_Y = 40;
     function toX(stockPrice) { return (stockPrice - minStkP) / stkSpan * W; }
 
-    // ATR gauge (unchanged — used by now-marker label and footer)
-    const _gaugeAtrRatio  = (chainAtr > 0 && chainDayRange != null) ? chainDayRange / chainAtr : null;
+    // Glow / open-tick geometry: the chain's ATR state (ATR14 + true range, same source).
+    const _chainAtrRatio  = (chainAtr > 0 && chainDayRange != null) ? chainDayRange / chainAtr : null;
+    // Readouts (now-marker label, footer): true range ÷ ATR14 via HeaderCells.atrUsedTR —
+    // the chart gauge's value.
+    const _atrU           = _cockpitAtrUsed();
+    const _gaugeAtrRatio  = _atrU ? _atrU.frac : null;
     const _gaugeExhausted = _gaugeAtrRatio !== null && _gaugeAtrRatio >= 1;
     const _atrConsumedPct = _gaugeAtrRatio !== null ? _gaugeAtrRatio * 100 : null;
 
@@ -5382,7 +5389,7 @@
     // when the anchor is off-domain the glow is clamped at x=0 and a ◂ marker signals that
     // the day's range extends beyond the left edge of the view. Slate (#94a3b8) keeps the
     // consumed-distance channel visually separate from the green reward segment in §3.
-    if (_atrConsumedPct != null && chainAtr > 0 && _spot > 0 && _dayOrigin != null) {
+    if (_chainAtrRatio != null && _spot > 0 && _dayOrigin != null) {
       const _gx0Raw = toX(_dayOrigin);
       const _gx0    = Math.max(0, _gx0Raw);
       const _gx1    = toX(_spot);
@@ -5403,7 +5410,7 @@
       svgParts.push(`<line x1="${_ox.toFixed(1)}" y1="${AXIS_Y - 7}" x2="${_ox.toFixed(1)}" y2="${AXIS_Y + 7}" stroke="#475569" stroke-width="1.5" stroke-linecap="round"/>`);
       const {lx: _oxLx, anchor: _oxA} = lblPos(_ox);
       svgParts.push(`<text x="${_oxLx.toFixed(1)}" y="${AXIS_Y - 30}" text-anchor="${_oxA}" fill="#475569" font-size="9" font-family="monospace">open</text>`);
-    } else if (_dayOrigin != null && _atrConsumedPct != null && chainDayRange > 0) {
+    } else if (_dayOrigin != null && _chainAtrRatio != null && chainDayRange > 0) {
       // Proxy terminus (spot − dayRange): unlabeled tick only when on-canvas.
       // When off-domain the ◂ marker in §4 already signals the overflow; skip the tick.
       const _px = toX(_dayOrigin);
@@ -5632,11 +5639,12 @@
         _footerAmberStyle = ' style="color:#eda100"';
       } else {
         const _atrPct  = Math.round(_gaugeAtrRatio * 100);
-        const _atrLeft = `$${Math.max(0, chainAtr - chainDayRange).toFixed(2)}`;
+        const _atrLeft = `$${Math.max(0, _atrU.atr - _atrU.dtr).toFixed(2)}`;   // ATR14 − DTR
         _atrFooterPfx  = `day range ${_atrPct}% used · ${_atrLeft} left · `;
       }
     }
-    el.innerHTML = `${svg}<div class="rrl-footer"${_footerAmberStyle}>${_atrFooterPfx}${_rrPfx}</div>`;
+    const _atrFooterTip = _atrU ? ` title="${_esc(`DTR ${_atrU.dtr.toFixed(2)} / ATR ${_atrU.atr.toFixed(2)} = ${Math.round(_atrU.frac * 100)}% — today's true range ÷ daily ATR14 (same as the chart's DTR gauge). $ left = ATR14 − DTR.`)}"` : '';
+    el.innerHTML = `${svg}<div class="rrl-footer"${_footerAmberStyle}${_atrFooterTip}>${_atrFooterPfx}${_rrPfx}</div>`;
     el.style.display = '';
   }
 
@@ -9072,6 +9080,32 @@
   // Older than 20 min → faded (lv-stale), "stale" in the tooltip — same rule as the chart.
   const GEX_CHIP_STALE_MS = 20 * 60_000;
 
+  // ── cockpit ATR used readouts (true range) ─────────────────────────────────
+  // The R:R line's "now N% ATR" label and its "day range N% used · $X left" footer read
+  // HeaderCells.atrUsedTR — the same function + /api/levels inputs as the chart's DTR gauge,
+  // the Signals rows and the grid's "% used". chainAtr / chainDayRange (glow geometry, Rem
+  // ATR, target seeds) come from the same /api/levels values via chain.py, so they agree.
+  let cockpitTrLevels = null;          // focused ticker's /api/levels payload (from the chart)
+  function _cockpitTrFromLevels(p) {
+    if (!p || p.ticker !== focusedTicker) return;
+    const HC = window.HeaderCells;
+    const before = _cockpitAtrUsed(), prevKey = before ? before.frac + '|' + before.atr : '';
+    cockpitTrLevels = p;
+    const now = _cockpitAtrUsed(), key = now ? now.frac + '|' + now.atr : '';
+    if (key !== prevKey && matrixProjCache && HC) {
+      const q = Math.max(1, parseInt((document.getElementById('chainQty') || {}).value, 10) || 1);
+      renderRrLine(matrixProjCache.levels, matrixProjCache.projResults, q);
+    }
+  }
+  // {frac, dtr, atr, …} for the focused ticker, or null (no levels yet / before the open).
+  function _cockpitAtrUsed() {
+    const HC = window.HeaderCells;
+    if (!HC || !HC.atrUsedTR || !focusedTicker) return null;
+    if (cockpitTrLevels && cockpitTrLevels.ticker === focusedTicker) return HC.atrUsedTR(cockpitTrLevels);
+    const s = _srStrip(focusedTicker);                  // same fields, via the cloud strip
+    return s ? HC.atrUsedTR(s) : null;
+  }
+
   function _gexFlipFromLevels(levelsPayload) {
     try {
       const levels = levelsPayload && Array.isArray(levelsPayload.levels) ? levelsPayload.levels : null;
@@ -11664,7 +11698,7 @@
     const head =
       '<div class="sigv-row sigv-head" aria-hidden="true">' +
         [['Fired'], ['Ticker'], ['From trigger'], ['Setup'],
-         ['ATR used', "Today's high − low ÷ daily ATR (amber ≥ 75 %, red EXHAUSTED ≥ 100 %)"],
+         ['ATR used', "Today's true range (gap to prior close counts) ÷ daily ATR (amber ≥ 75 %, red EXHAUSTED ≥ 100 %)"],
          ['Flow <7D', '<7DTE options flow (Universe column): glyph + estimated net premium'],
          ['Spread', '10m 5/12 cloud width ÷ price'],
          ['Tier'], ['Contract'], ['Ref ask'], ['Since sig'], ['Best'], ['Status']]
@@ -12118,7 +12152,7 @@
 
   // ── Batch 1b: setup names, ATR used, spread, flow, theme / catalyst badges ──
   //   setup names  SignalRead.setupName (the one mapping table); hover = internal type
-  //   ATR used     strip day_range_pct (= /api/levels, the chart gauge's source)
+  //   ATR used     HeaderCells.atrUsedTR(strip) — true range ÷ ATR, same function + source as the chart gauge
   //   spread       strip 10m 5/12 band ÷ strip price
   //   flow         flow7dCache (the Universe <7DTE glyph cache) — glyph + premium × lean
   //   theme / EARNINGS / NEWS   GET /api/signal-context?tickers= (file reads server side),
@@ -12139,9 +12173,14 @@
     const c = csCache[t];
     return c && c.data && c.data.available !== false ? c.data : null;
   }
+  // ATR used = today's true range ÷ daily ATR14 via HeaderCells.atrUsedTR — the same
+  // function as the chart's gauge, fed the same /api/levels fields (via the cloud strip).
   function _srAtrUsedFrac(t) {
     const s = _srStrip(t);
-    return s ? _sigvNum(s.day_range_pct) : null;
+    if (!s) return null;
+    const HC = window.HeaderCells;
+    const u = HC && HC.atrUsedTR ? HC.atrUsedTR(s) : null;
+    return u ? u.frac : _sigvNum(s.day_range_pct);
   }
   // <7DTE flow: the Universe glyph (same cache, same states) + estimated net premium.
   function _srFlowHtml(t) {
@@ -12318,7 +12357,7 @@
       // Batch 1b
       scope.querySelectorAll('[data-sr-atru]').forEach(el => {
         const t = el.dataset.srAtru, strip = _srStrip(t);
-        const u = SR_.atrUsed(strip ? strip.day_range_pct : null);
+        const u = SR_.atrUsed(_srAtrUsedFrac(t));          // = the chart gauge (HeaderCells.atrUsedTR)
         const st = ['ok', 'warn', 'exhausted'].includes(u.state) ? u.state : 'na';
         el.className = 'sr-atru sr-atru-' + st;
         el.textContent = u.pct == null ? (strip ? 'ATR —' : '') : SR_.atrUsedText(u);

@@ -253,15 +253,22 @@
     }).join('');
     const spotMark = num(spot) ? `<span class="svg-atrbar-spot" style="left:${X(spot).toFixed(2)}%" title="spot ${fmtPx(spot)}"></span>` : '';
     const prior = !hasRange ? `<span class="svg-atrbar-prior" style="left:${X((ta.reach_up + ta.reach_down) / 2).toFixed(2)}%" title="prior close"></span>` : '';
-    const usedCls = ta.used_pct >= 95 ? ' svg-atr-used--exh' : '';
+    // Displayed "% used" = HeaderCells.atrUsedTR (true range ÷ ATR14, the chart gauge's
+    // function) on the /api/levels inputs the server attaches as ta.used_tr. The bar, rail,
+    // reach and "$ left" use ta (ATR14 + true range from the same source), so they agree.
+    const HC = window.HeaderCells;
+    const uTR = HC && HC.atrUsedTR && ta.used_tr ? HC.atrUsedTR(ta.used_tr) : null;
+    const usedPct = uTR ? uTR.frac * 100 : ta.used_pct;
+    const usedTip = uTR ? `DTR ${fmtPx(uTR.dtr)} / ATR ${fmtPx(uTR.atr)} = ${Math.round(usedPct)}% — today's true range ÷ daily ATR14, same as the chart's DTR gauge.` : '';
+    const usedCls = usedPct >= 95 ? ' svg-atr-used--exh' : '';
     const title = live ? "Today's ATR" : `Next session ATR · ${esc(fmtDay(ta.session_date))}`;
-    // Two ATRs: the bar, rail and reach use the cockpit's (Wilder ATR14, same as the cockpit's
-    // "ATR used / $ left" bar); the grid's ATR ladder rows use Saty's session-fixed ATR.
-    const atrTip = `Cockpit ATR ${fmtPx(ta.atr_cockpit != null ? ta.atr_cockpit : ta.atr)} (Wilder ATR14) — drives this bar, the rail and reach; matches the cockpit's ATR used / $ left bar.`
+    // Two ATRs: the bar, rail and reach use the cockpit's (Wilder ATR14 of completed daily bars
+    // + true range — the chart gauge's source); the ATR ladder rows use Saty's session-fixed ATR.
+    const atrTip = `Cockpit ATR ${fmtPx(ta.atr_cockpit != null ? ta.atr_cockpit : ta.atr)} (Wilder ATR14, completed daily bars) — drives this bar, the rail and reach with today's true range (gap to prior close counts); matches the cockpit's ATR used / $ left bar and the chart's DTR gauge.`
       + (num(ta.atr_ladder) ? ` Ladder ATR ${fmtPx(ta.atr_ladder)} (Saty, fixed for the session) — used only by the ATR± level rows.` : '');
     const atrVal = `<span class="svg-atr-val" title="${esc(atrTip)}">ATR ${fmtPx(ta.atr)}</span>`;
     const summary = hasRange
-      ? `<span class="svg-atr-used${usedCls}">${Math.round(ta.used_pct)}% used</span>
+      ? `<span class="svg-atr-used${usedCls}"${usedTip ? ` title="${esc(usedTip)}"` : ''}>${Math.round(usedPct)}% used</span>
          <span class="svg-muted">range ${fmtPx(ta.day_low)} – ${fmtPx(ta.day_high)} of ${atrVal} · <span class="svg-atr-left">${fmtPx(ta.remaining)} left</span></span>`
       : `<span class="svg-atr-used">${live ? 'no range yet' : 'next session'}</span>
          <span class="svg-muted">full ${atrVal} from prior close ${fmtPx((ta.reach_up + ta.reach_down) / 2)}</span>`;
