@@ -657,7 +657,7 @@
 
       // GEX regime-sign dot (display-only context, D5) — Elite/admin only: /api/positions
       // strips gex_state below Elite, so the dot is omitted when the field is absent
-      // (tier check too, since the ws positions push is not gated yet). Same value/weight as
+      // (plus the tier check). Same value/weight as
       // the Universe GAMMA dot. "widening/tightening" trend + wall flags stay
       // in the pop-out; this dot is the ONLY GEX element on the card face.
       const gexDot = pos.gex_state === 'Expansion' ? '🟢'
@@ -1960,7 +1960,8 @@
     if (!bodyEl) return;
 
     const igx = indexGex || {};
-    const gexRow = '<div class="flow-gex-row">' +
+    // /api/flow omits index_gex below Elite / admin — no GEX row at all then.
+    const gexRow = indexGex == null ? '' : '<div class="flow-gex-row">' +
       '<span class="flow-gex-label">GEX γ</span>' +
       ['SPY', 'QQQ', 'IWM'].map(tk => {
         const st  = igx[tk] || null;
@@ -9910,7 +9911,13 @@
       { key: 'gex_state',      label: 'GAMMA',    right: false,                width: '11%' },
       { key: 'gex_put_wall',   label: 'WALLS',    right: false,                width: '11%' },
       { key: 'rvol',           label: 'RVOL',     right: true,                 width: '7%'  },
-    ];
+    ].filter(c => (isElite || isAdmin) || (c.key !== 'gex_state' && c.key !== 'gex_put_wall'));
+    // Below Elite the server strips the GEX fields (/api/scan-universe), so the GAMMA and
+    // WALLS columns are dropped and the rest re-proportioned back to 100%.
+    if (!(isElite || isAdmin)) {
+      const _tot = COLS.reduce((n, c) => n + parseFloat(c.width), 0);
+      COLS.forEach(c => { c.width = (parseFloat(c.width) * 100 / _tot).toFixed(2) + '%'; });
+    }
 
     const colgroup = '<colgroup>' +
       COLS.map(c => `<col style="width:${c.width}">`).join('') +
