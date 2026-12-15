@@ -23,7 +23,11 @@
 //   / Extended 04–20 / 23h. Basis = the bars the 10m + 1h clouds are computed on (server side);
 //   the Ext toggle still only decides which candles are drawn. A non-signal basis is flagged
 //   amber on the chart and in the cloud-state block so it is never read as what the scanner sees.
-//   No legend row: the two popovers carry the swatches.
+//   No swatch legend row: the two popovers carry the swatches.
+//   Crosshair legend (top-left): hovered bar's OHLC / change / Vol·RVOL / 5/12 / 34/50 / VWAP.
+//   Autoscale = visible candles only (+ a position's protective lines, chart-protect.js);
+//   levels / zones / GEX / VWAP / clouds never stretch it — off-range tags pin to the edge.
+//   Each ticker / tf load opens on VIEW_BARS[tf] bars with a RIGHT_GAP-bar right margin.
 //   @ price: click the main pane → purple dotted "@ price" line + deps.onAtPrice(price);
 //   cleared by the header chip, setAtPrice(null) or a ticker change.
 //   ws  {type:"subscribe_bars", ticker} → {type:"forming_bar", ticker, tf:"10m", bar}
@@ -53,6 +57,11 @@
   const LEVELS_TTL_MS  = 60_000;
   const MERGE_PCT      = 0.12;           // merge level lines within 0.12 % of price
   const LABELED_EACH   = 2;              // label 2 nearest above + 2 nearest below
+  // Default visible range on every ticker / tf load: this many bars, plus RIGHT_GAP empty bars
+  // right of the latest candle so it sits clear of the right-edge tags. User zoom / pan after
+  // that is kept until the next ticker / tf change.
+  const VIEW_BARS      = { '10m': 80, '1h': 60, '1d': 120 };
+  const RIGHT_GAP      = 6;
   const LS_KEY         = 'sv.chart.overlays.v1';
   // (the old `levels` master switch is gone — the Levels popover owns level visibility;
   //  a saved `levels:false` from before is ignored so nobody is stuck with no levels)
@@ -189,7 +198,8 @@
             ghostBg: 'rgba(11,14,20,0.55)', ghostAlpha: 0.85,
             pillFont: '700 10px system-ui, -apple-system, Segoe UI, sans-serif',
             maxNames: 3,                        // merged label: first 3 names, then "…" (hover has all)
-            nearOutline: 'rgba(241,245,249,0.70)' },   // near-price tag: full opacity + this 1px outline
+            nearOutline: 'rgba(241,245,249,0.70)',     // near-price tag: full opacity + this 1px outline
+            edgeAlpha: 0.8 },                           // off-range edge tag (▲ / ▼ pinned to the pane edge)
   };
   // Cluster representative when levels merge: the line sits at that level's exact price.
   const KIND_PRIORITY = ['saty', 'vwap', 'pd', 'pdc', 'pm', 'ah', 'round'];
@@ -540,6 +550,7 @@
       this.watermark = null;  // {text, sub} faint ticker in the pane background
       this.atr = null;        // {u1, u075, l075, l1, stale} | null
       this.session = null;    // {from, to, open} today's regular-session bar times | null
+      this.pxFn = null;       // () => live price, for the edge tags' distance %
     }
     attached(p) { this._p = p; }
     detached() { this._p = null; }
@@ -687,27 +698,54 @@
         ctx.textBaseline = 'middle';
         const H = mediaSize.height;
         const items = [];
+        const px = this.pxFn ? this.pxFn() : null;
+        // Off the visible price range (autoscale follows the candles only): an edge tag pinned
+        // to the top / bottom — "▲ +1 ATR 367.32 · +3.1%" — that joins the de-overlap.
+        const edgeText = (base, price, up) => {
+          const pct = px ? (price / px - 1) * 100 : null;
+          return `${up ? '▲' : '▼'} ${base}` + (pct != null ? ` · ${pct >= 0 ? '+' : '−'}${Math.abs(pct).toFixed(1)}%` : '');
+        };
         for (const tag of all) {
-          let y;
+          let y, edge = 0, text;
           if (tag.band) {
             const ya = s.priceToCoordinate(tag.band[1]), yb = s.priceToCoordinate(tag.band[0]);
             if (ya == null || yb == null) continue;
             const top = Math.max(Math.min(ya, yb), 0), bot = Math.min(Math.max(ya, yb), H);
-            if (bot - top < 2) continue;                   // band is off the pane
-            y = (top + bot) / 2;
+            if (bot - top < 2) {                           // band is off the pane → edge tag at its near edge
+              edge = Math.max(ya, yb) < H / 2 ? -1 : 1;
+              const p = edge < 0 ? tag.band[0] : tag.band[1];
+              y = edge < 0 ? Math.max(ya, yb) : Math.min(ya, yb);
+              text = edgeText(`${tag.text} ${_fmtLv(p)}`, p, edge < 0);
+            } else {
+              y = (top + bot) / 2;
+              text = tag.text;
+            }
           } else {
             y = s.priceToCoordinate(tag.price);
-            if (y == null || y < -T.height || y > H + T.height) continue;
+            if (y == null) continue;
+            const base = `${tag.text}  ${tag.priceText || tag.price.toFixed(2)}`;
+            if (y < 0 || y > H) { edge = y < 0 ? -1 : 1; text = edgeText(base, tag.price, edge < 0); }
+            else text = base;
           }
-          const text = tag.band ? tag.text : `${tag.text}  ${tag.priceText || tag.price.toFixed(2)}`;
           ctx.font = tag.pill ? T.pillFont : T.font;
           const padX = tag.pill ? T.padX + 2 : T.padX;
-          const near = !!tag.near;
-          items.push({ y, text, color: tag.color, pill: !!tag.pill, hollow: !!tag.hollow, ghost: !!tag.ghost && !near,
-                       alpha: near ? 1 : tag.alpha == null ? 1 : tag.alpha, near,
+          const near = !!tag.near && !edge;
+          items.push({ y: edge < 0 ? T.height / 2 : edge > 0 ? H - T.height / 2 : y, sortY: y, edge,
+                       text, color: tag.color, pill: !!tag.pill, hollow: !!tag.hollow, ghost: !!tag.ghost && !near,
+                       alpha: near ? 1 : (tag.alpha == null ? 1 : tag.alpha) * (edge ? T.edgeAlpha : 1), near,
                        hover: tag.hover || '', padX, w: ctx.measureText(text).width + padX * 2 });
         }
-        items.sort((a, b) => a.y - b.y);
+        // true price order (an edge tag keeps its place: farther-off ones sit nearer the edge)
+        items.sort((a, b) => a.sortY - b.sortY);
+        // a short pane can't hold every tag: edge tags go first, farthest off-range first
+        const cap = Math.max(1, Math.floor((H + T.gap) / (T.height + T.gap)));
+        while (items.length > cap) {
+          const first = items[0], last = items[items.length - 1];
+          const cand = [first.edge ? 0 : -1, last.edge ? items.length - 1 : -1].filter(i => i >= 0);
+          if (!cand.length) break;
+          const i = cand.length === 2 ? (-first.sortY >= last.sortY - H ? 0 : items.length - 1) : cand[0];
+          items.splice(i, 1);
+        }
         // de-overlap inside the pane: top-down push (each tag at least one step below the
         // previous, never above the pane), then bottom-up pull (never below the pane). The
         // tag moves; its leader line goes back to the level's true price.
@@ -750,7 +788,7 @@
             ctx.globalAlpha = T.borderAlpha * it.alpha;
             box(x + 0.5, top + 0.5, it.w - 1, T.height - 1, Math.max(0, r - 0.5)); ctx.stroke();
           }
-          if (Math.abs(it.yy - it.y) > 1) {            // leader back to the true price
+          if (!it.edge && Math.abs(it.yy - it.y) > 1) {   // leader back to the true price
             ctx.globalAlpha = 0.5 * it.alpha;
             ctx.beginPath(); ctx.moveTo(x, it.yy); ctx.lineTo(x - 6, it.y); ctx.stroke();
           }
@@ -799,9 +837,10 @@
       layout: { background: { color: 'transparent' }, textColor: '#8b93a1', fontSize: 10,
                 attributionLogo: true },                 // license requirement — keep ON
       grid: { vertLines: { color: STYLE.grid.vert }, horzLines: { color: STYLE.grid.horz } },
-      rightPriceScale: { borderColor: 'rgba(148,163,184,0.15)', scaleMargins: { top: 0.06, bottom: 0.06 } },
+      // Autoscale follows the candles only (+ these margins; top leaves room for the legend).
+      rightPriceScale: { borderColor: 'rgba(148,163,184,0.15)', scaleMargins: { top: 0.08, bottom: 0.05 } },
       timeScale: { borderColor: 'rgba(148,163,184,0.15)', timeVisible: true, secondsVisible: false,
-                   rightOffset: 4, tickMarkFormatter: _tickFormatter },
+                   rightOffset: RIGHT_GAP, tickMarkFormatter: _tickFormatter },
       localization: { timeFormatter: _timeFormatter },
       crosshair: { mode: LWC.CrosshairMode ? LWC.CrosshairMode.Normal : 0 },
       // double-click the price axis → back to auto-scale after a manual drag (time axis: reset zoom)
@@ -809,7 +848,9 @@
                      axisDoubleClickReset: { price: true, time: true } },
     });
     // bands first so candles draw on top
-    const quiet = { lastValueVisible: false, priceLineVisible: false };
+    // Clouds never stretch the price scale: autoscale = visible candles (+ protective lines,
+    // chart-protect.js). Levels / zones / GEX / VWAP don't either; off-range ones become edge tags.
+    const quiet = { lastValueVisible: false, priceLineVisible: false, autoscaleInfoProvider: () => null };
     for (const name of ['34_50', '5_12']) {                 // 1h stepped bands sit behind the 10m clouds
       bands['mtf_' + name]  = chart.addCustomSeries(new BandView(STYLE.mtf[name], 'outline', false), quiet);
       bands['mtfp_' + name] = chart.addCustomSeries(new BandView(STYLE.mtf[name], 'outline', true), quiet);
@@ -823,12 +864,14 @@
       wickUpColor: STYLE.candle.wickUp, wickDownColor: STYLE.candle.wickDown,
     });
     bg = new BgPrimitive();
+    bg.pxFn = () => (payload ? _currentPrice() : null);
     candles.attachPrimitive(bg);
     _buildLower();
     chart.subscribeClick(_safe(_onChartClick, 'chart click'));
     host.addEventListener('contextmenu', _safe(_onContextMenu, 'chart context menu'));
     host.addEventListener('mousemove', _safe(_onTagHover, 'tag hover'));
     host.addEventListener('mouseleave', () => { if (host.title) host.title = ''; });
+    chart.subscribeCrosshairMove(_safe(_onCrosshair, 'crosshair legend'));
     return true;
   }
 
@@ -1185,6 +1228,8 @@
     for (const pl of watchLines) { try { candles.removePriceLine(pl); } catch (_) { /* gone */ } }
     watchLines = [];
     bg.clear();
+    legendHover = null;
+    _renderLegend();
     candles.priceScale().applyOptions({ autoScale: true });
   }
 
@@ -1314,21 +1359,22 @@
       viewFresh = false;
       dbg.fits++;
       chart.priceScale('right').applyOptions({ autoScale: true });
-      ts.fitContent();
-      const n = all.length;
-      const span = tf === '10m' ? 140 : tf === '1h' ? 120 : 160;
-      if (n > span) ts.setVisibleLogicalRange({ from: n - span, to: n + 3 });
-      ts.scrollToRealTime();
+      if (all.length) ts.setVisibleLogicalRange(_defaultRange(all.length));
     } else if (prevRange && prevLen) {
       const atRight = prevRange.to >= prevLen - 2;
       const shift = atRight ? all.length - prevLen : 0;
       ts.setVisibleLogicalRange({ from: prevRange.from + shift, to: prevRange.to + shift });
-    } else {
-      const n = all.length;
-      const span = tf === '10m' ? 140 : tf === '1h' ? 120 : 160;
-      if (n) ts.setVisibleLogicalRange({ from: Math.max(0, n - span), to: n + 3 });
+    } else if (all.length) {
+      ts.setVisibleLogicalRange(_defaultRange(all.length));
     }
+    _renderLegend();
     _msg(all.length ? '' : 'No bars');
+  }
+
+  // VIEW_BARS[tf] candles with the latest one RIGHT_GAP bars in from the right edge.
+  function _defaultRange(n) {
+    const span = VIEW_BARS[tf] || VIEW_BARS['10m'];
+    return { from: n - span - 0.5, to: n - 1 + RIGHT_GAP + 0.5 };
   }
 
   function _updateFormingOnly() {
@@ -1345,6 +1391,7 @@
     if (lowerRefs.vol || lowerRefs.rvol) _renderLower();
     _renderVwap();
     if (_nearSignature() !== lastNearSig) _drawLevels();   // near-price emphasis follows the tick
+    _renderLegend();
   }
 
   // ── VWAP curve (04:00 ET anchor; server: engine/levels/vwap.py) ─────────────
@@ -1408,6 +1455,85 @@
         hover: `VWAP  ${lastPt.value.toFixed(2)}\nSession VWAP, anchored 04:00 ET` } : null;
       bg.requestUpdate();
     }
+  }
+
+  // ── crosshair legend ─────────────────────────────────────────────────────────
+  // One muted line at the top-left of the main pane for the hovered bar (latest bar when the
+  // cursor is off the chart): ticker · tf · time, OHLC, change vs the prior bar's close, volume
+  // + RVOL, 5/12 and 34/50 cloud values at that bar, VWAP at that bar. Same in the pop-out.
+  let legendEl = null, legendHover = null, legendIdx = null;
+  function _legendEl() {
+    if (legendEl && legendEl.isConnected) return legendEl;
+    const wrap = _el('cockpitChart') && _el('cockpitChart').parentElement;
+    if (!wrap) return null;
+    legendEl = document.createElement('div');
+    legendEl.className = 'cc-legend';
+    legendEl.setAttribute('aria-hidden', 'true');
+    wrap.appendChild(legendEl);
+    return legendEl;
+  }
+  function _onCrosshair(param) {
+    const t = param && param.point && param.time != null ? param.time : null;
+    if (t === legendHover) return;
+    legendHover = t;
+    _renderLegend();
+  }
+  // Per-time lookups for the bars on screen; rebuilt when the bars or the payload change.
+  function _legendIndex() {
+    if (legendIdx && legendIdx.all === lastAll && legendIdx.pl === payload) return legendIdx;
+    const idx = new Map();
+    lastAll.forEach((b, i) => idx.set(b.t, i));
+    const rv = new Map();
+    for (const p of _rvolData(lastAll)) if (p.value != null) rv.set(p.time, p.value);
+    const cm = (name) => {
+      const m = new Map();
+      const arr = payload && payload.clouds && payload.clouds[name];
+      if (Array.isArray(arr)) for (const p of arr) if (p) m.set(p.t, p);
+      const pp = payload && payload.clouds_provisional && payload.clouds_provisional[name];
+      if (pp && !m.has(pp.t)) m.set(pp.t, pp);
+      return m;
+    };
+    const vw = new Map();
+    if (payload && Array.isArray(payload.vwap)) for (const p of payload.vwap) if (p) vw.set(p.t, _num(p.v));
+    legendIdx = { all: lastAll, pl: payload, idx, rv, c512: cm('5_12'), c3450: cm('34_50'), vw };
+    return legendIdx;
+  }
+  function _renderLegend() {
+    const el = _legendEl();
+    if (!el) return;
+    if (!ticker || !lastAll.length) { el.hidden = true; el.innerHTML = ''; return; }
+    const L = _legendIndex();
+    let i = legendHover != null ? L.idx.get(legendHover) : undefined;
+    if (i == null) i = lastAll.length - 1;
+    const b = lastAll[i], prev = i > 0 ? lastAll[i - 1] : null;
+    const f2 = v => (v == null || !Number.isFinite(v) ? '—' : v.toFixed(2));
+    const span = (cls, text) => `<span class="${cls}">${_esc(text)}</span>`;
+    const parts = [];
+    parts.push(span('cc-lg-id', `${_isVix(ticker) ? 'VIX' : ticker} · ${tf === '1d' ? 'D' : tf} · ${_timeFormatter(b.t)}`));
+    const dir = b.c >= b.o ? 'up' : 'dn';
+    parts.push(`<span class="cc-lg-ohlc cc-lg-${dir}">O ${f2(b.o)} H ${f2(b.h)} L ${f2(b.l)} C ${f2(b.c)}</span>`);
+    if (prev && prev.c) {
+      const ch = (b.c / prev.c - 1) * 100;
+      parts.push(span(`cc-lg-${ch >= 0 ? 'up' : 'dn'}`, `${ch >= 0 ? '+' : '−'}${Math.abs(ch).toFixed(2)}%`));
+    }
+    if (!_isVix(ticker)) {
+      const r = L.rv.get(b.t);
+      parts.push(span('cc-lg-v', `Vol ${_fmtVol(b.v || 0)}` + (r != null ? ` · RVOL ${r.toFixed(2)}×` : '')));
+    }
+    const cl = (lbl, m) => {
+      const p = m.get(b.t), a = p ? _num(p.a) : null, c = p ? _num(p.b) : null;
+      if (a == null || c == null) return span('cc-lg-na', `${lbl} —`);
+      return span(`cc-lg-c cc-lg-${a >= c ? 'up' : 'dn'}`, `${lbl} ${f2(a)}/${f2(c)}`);
+    };
+    parts.push(cl('5/12', L.c512), cl('34/50', L.c3450));
+    if (tf !== '1d' && !_isVix(ticker)) {
+      let v = L.vw.get(b.t);
+      const fp = _vwapFormingPoint(_effectiveForming());
+      if (fp && fp.t === b.t) v = fp.v;
+      parts.push(v != null ? span('cc-lg-vwap', `VWAP ${f2(v)}`) : span('cc-lg-na', 'VWAP —'));
+    }
+    el.innerHTML = parts.join('');
+    el.hidden = false;
   }
 
   // Today's regular session on an intraday view: first/last bar time and whether it is
@@ -1615,7 +1741,7 @@
   // the first bar. On a full-chart mode change dashboard.js calls refitAfterLayout() before
   // the layout changes; when the time scale's width actually changes (subscribeSizeChange
   // fires after LWC applies its autoSize resize) the saved span is refitted to the new width,
-  // right edge on the latest bar + 3 bars of margin, never starting left of the first bar.
+  // right edge on the latest bar + RIGHT_GAP bars of margin, never starting left of the first bar.
   const REFIT_WINDOW_MS   = 1500;
   const REFIT_FALLBACK_MS = 400;
   let refitPending = null;           // { span, until } while a mode change is settling
@@ -1624,7 +1750,7 @@
     if (!chart || !candles || !refitPending) return;
     const n = candles.data().length;
     if (!n) return;
-    const to = n + 3;
+    const to = n - 1 + RIGHT_GAP + 0.5;
     const span = refitPending.span != null ? Math.min(refitPending.span, to) : to;
     chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, to - span), to });
     dbg.refits = (dbg.refits || 0) + 1;
@@ -2174,14 +2300,14 @@
 
     // Full-chart mode change (Batch 1b): call BEFORE the layout changes. Snapshots how many
     // bars are on screen, then — once the host has resized — refits that span to the new
-    // width with the right edge on the latest bar (+ the usual 3-bar right margin), never
+    // width with the right edge on the latest bar (+ the RIGHT_GAP margin), never
     // starting left of the first bar, so a wider chart has no empty space on the left.
     refitAfterLayout: _safe(function () {
       if (!chart || !candles) return;
       const r0 = chart.timeScale().getVisibleLogicalRange();
       const n0 = candles.data().length;
       // the span of bars on screen now (never more than every bar + the right margin)
-      refitPending = { span: r0 ? Math.max(10, Math.min(r0.to - r0.from, n0 + 3)) : null,
+      refitPending = { span: r0 ? Math.max(10, Math.min(r0.to - r0.from, n0 + RIGHT_GAP)) : null,
                        until: Date.now() + REFIT_WINDOW_MS };
       _ensureRefitHook();
       // no size change at all (e.g. a layout that keeps the width): still apply once

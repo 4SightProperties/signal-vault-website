@@ -6082,6 +6082,22 @@ button.sigv-row:hover { background: var(--bg-elevated); }
 /* Light loading veil while a ticker / timeframe switch fetches (chart is already cleared) */
 .cc-chart-msg.loading { background: rgba(11,14,20,0.35); color: var(--text-secondary, #b8bfcc); letter-spacing: 0.02em; }
 
+/* Crosshair legend (chart.js _renderLegend): hovered bar, latest when the cursor leaves */
+.cc-legend { position: absolute; top: 3px; left: 6px; z-index: 3; pointer-events: none;
+  max-width: calc(100% - 150px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  padding: 1px 6px; border-radius: 3px; background: rgba(11,14,20,0.55);
+  font-size: 10px; line-height: 14px; color: #8b93a1; font-variant-numeric: tabular-nums; }
+.cc-legend[hidden] { display: none; }
+.cc-legend > span + span { margin-left: 9px; }
+.cc-legend .cc-lg-id { color: #b8bfcc; }
+.cc-legend .cc-lg-up { color: rgba(74,222,128,0.85); }
+.cc-legend .cc-lg-dn { color: rgba(248,113,113,0.85); }
+.cc-legend .cc-lg-ohlc.cc-lg-up, .cc-legend .cc-lg-ohlc.cc-lg-dn { color: #b8bfcc; }
+.cc-legend .cc-lg-c.cc-lg-up { color: rgba(74,222,128,0.7); }
+.cc-legend .cc-lg-c.cc-lg-dn { color: rgba(248,113,113,0.7); }
+.cc-legend .cc-lg-vwap { color: rgba(217,70,239,0.85); }
+.cc-legend .cc-lg-na { opacity: 0.6; }
+
 
 /* ── Crossings feed + watches (Phase 4) ─────────────────────────────────── */
 /* Rail bell + panel (fixed, left of #appRibbon; shown on every top tab) */
