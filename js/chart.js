@@ -101,25 +101,26 @@
   const VIX_LEVEL_IDS  = ['saty_call', 'saty_put', 'atr_upper_1', 'atr_lower_1', 'pd_high', 'pd_low'];
 
   // ── STYLE — every overlay colour / alpha / dash in one place ─────────────────
-  // Palette "E" (matches the TradingView layout). Strongest → weakest: 10m 5/12 fill,
-  // 8/9, 34/50 (blue up / amber down), 1h stepped bands (behind the 10m clouds), S/R zones.
+  // Palette "E2" (2026-12-15 styling pass: softer, flatter fills, lighter grid). Strongest →
+  // weakest: 10m 5/12 fill, 8/9, 34/50 (blue up / amber down) — soft fills, no edges — then the
+  // 1h stepped bands (hairline edges, near-empty fill, behind the 10m clouds), S/R zones.
   // `sw` = solid swatch colours for the Layers popover.
   const STYLE = {
     clouds: {                                   // 10m filled bands (fast EMA vs slow EMA), no edges
-      '5_12':  { up: 'rgba(34,197,94,0.32)',  down: 'rgba(239,68,68,0.32)', edgeWidth: 0,
+      '5_12':  { up: 'rgba(34,197,94,0.20)',  down: 'rgba(239,68,68,0.20)', edgeWidth: 0,
                  sw: ['#22c55e', '#ef4444'] },
-      '8_9':   { up: 'rgba(45,212,191,0.22)', down: 'rgba(244,114,182,0.22)', edgeWidth: 0,
+      '8_9':   { up: 'rgba(45,212,191,0.15)', down: 'rgba(244,114,182,0.15)', edgeWidth: 0,
                  sw: ['#2dd4bf', '#f472b6'] },
-      '34_50': { up: 'rgba(59,130,246,0.16)', down: 'rgba(245,176,65,0.18)', edgeWidth: 0,
+      '34_50': { up: 'rgba(59,130,246,0.12)', down: 'rgba(245,176,65,0.13)', edgeWidth: 0,
                  sw: ['#3b82f6', '#f5b041'] },
       provisionalAlpha: 0.55,                   // forming-bar cloud segment
     },
     mtf: {                                      // stepped 1h clouds on 10m: faint fill + 1px edges
-      '5_12':  { up: 'rgba(34,197,94,0.13)', down: 'rgba(239,68,68,0.13)',
-                 upEdge: 'rgba(74,222,128,0.70)', downEdge: 'rgba(248,113,113,0.70)',
+      '5_12':  { up: 'rgba(34,197,94,0.05)', down: 'rgba(239,68,68,0.05)',
+                 upEdge: 'rgba(74,222,128,0.55)', downEdge: 'rgba(248,113,113,0.55)',
                  sw: ['#4ade80', '#f87171'] },
-      '34_50': { up: 'rgba(167,139,250,0.16)', down: 'rgba(167,139,250,0.16)',
-                 upEdge: 'rgba(167,139,250,0.65)', downEdge: 'rgba(167,139,250,0.65)',
+      '34_50': { up: 'rgba(167,139,250,0.06)', down: 'rgba(167,139,250,0.06)',
+                 upEdge: 'rgba(167,139,250,0.55)', downEdge: 'rgba(167,139,250,0.55)',
                  sw: ['#a78bfa', '#a78bfa'] },
       formingDash: [1.5, 3],                    // forming-hour step: dotted edges, no fill
     },
@@ -137,15 +138,22 @@
       vixUp: '#22c55e', vixDown: '#ef4444',
       stretchMain: 3, stretchLower: 1,
     },
-    sessionBreak: 'rgba(148,163,184,0.18)',
-    premarket: 'rgba(148,163,184,0.07)',
+    sessionBreak: 'rgba(148,163,184,0.20)',   // day / RTH open & close: 1px dashed
+    sessionBreakDash: [3, 4],
+    premarket: 'rgba(148,163,184,0.065)',     // grey shading behind premarket / post / overnight bars (Ext on)
+    watermark: { color: 'rgba(148,163,184,0.055)', font: '700 72px system-ui, -apple-system, Segoe UI, sans-serif',
+                 subFont: '600 18px system-ui, -apple-system, Segoe UI, sans-serif' },
+    candle: { up: '#22c55e', down: '#ef4444', wickUp: 'rgba(34,197,94,0.62)', wickDown: 'rgba(239,68,68,0.62)' },
+    grid: { vert: 'rgba(148,163,184,0.028)', horz: 'rgba(148,163,184,0.04)' },
     // Saty ATR zones (prior close ± 0.75 / 1 ATR, fixed for the day): strip always, faint
     // background only across today's regular session.
     atrZones: { warn: 'rgba(245,165,36,0.85)', hot: 'rgba(239,68,68,0.85)',
                 warnBg: 'rgba(245,165,36,0.045)', hotBg: 'rgba(239,68,68,0.045)',
                 stripW: 3, staleAlpha: 0.4 },
-    tags: { font: '600 10px system-ui, -apple-system, Segoe UI, sans-serif', bg: 'rgba(11,14,20,0.88)',
-            height: 14, padX: 4, gap: 2, rightInset: 7 },     // clears the ATR strip
+    // Right-edge level tags: small boxed labels — rounded, tinted fill, 1px border in the
+    // level colour, fixed padding on every side.
+    tags: { font: '600 10px system-ui, -apple-system, Segoe UI, sans-serif', bg: 'rgba(11,14,20,0.92)',
+            height: 16, padX: 6, gap: 2, radius: 3, tint: 0.14, rightInset: 7 },     // clears the ATR strip
   };
   // Cluster representative when levels merge: the line sits at that level's exact price.
   const KIND_PRIORITY = ['gex', 'saty', 'vwap', 'pd', 'pm'];
@@ -438,6 +446,7 @@
   class BgPrimitive {
     constructor() {
       this.breaks = []; this.pre = []; this.zones = []; this.tags = []; this._p = null; this.lastTags = [];
+      this.watermark = null;  // {text, sub} faint ticker in the pane background
       this.atr = null;        // {u1, u075, l075, l1, stale} | null
       this.session = null;    // {from, to, open} today's regular-session bar times | null
     }
@@ -449,7 +458,7 @@
     autoscaleInfo() { return null; }
     clear() {
       this.breaks = []; this.pre = []; this.zones = []; this.tags = [];
-      this.atr = null; this.session = null;
+      this.atr = null; this.session = null; this.watermark = null;
       this.requestUpdate();
     }
     // Price bands of the ATR zones: [hi, lo, colourKey]. Beyond ±1 ATR runs off the pane.
@@ -481,6 +490,17 @@
       const half = (ts.options().barSpacing || 6) / 2;
       target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
         const H = mediaSize.height, W = mediaSize.width;
+        if (this.watermark && this.watermark.text) {
+          const M = STYLE.watermark;
+          ctx.save();
+          ctx.fillStyle = M.color;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.font = M.font;
+          ctx.fillText(this.watermark.text, W / 2, H / 2 - 8);
+          if (this.watermark.sub) { ctx.font = M.subFont; ctx.fillText(this.watermark.sub, W / 2, H / 2 + 38); }
+          ctx.restore();
+        }
         if (this.atr && this.session) {
           const Z = STYLE.atrZones;
           const x0 = ts.timeToCoordinate(this.session.from);
@@ -517,6 +537,7 @@
           ctx.stroke();
         }
         ctx.strokeStyle = STYLE.sessionBreak;
+        ctx.setLineDash(STYLE.sessionBreakDash);
         ctx.beginPath();
         for (const t of this.breaks) {
           const x = ts.timeToCoordinate(t);
@@ -525,6 +546,7 @@
           ctx.moveTo(xs, 0); ctx.lineTo(xs, H);
         }
         ctx.stroke();
+        ctx.setLineDash([]);
       });
     }
     _drawStrip(target) {
@@ -571,14 +593,22 @@
           items[i].yy = Math.min(items[i].yy, lim);
         }
         this.lastTags = items.map(it => ({ y: it.y, yy: it.yy, h: T.height, text: it.text }));
+        const box = (x, y, w, h) => {
+          ctx.beginPath();
+          if (ctx.roundRect) ctx.roundRect(x, y, w, h, T.radius); else ctx.rect(x, y, w, h);
+        };
         for (const it of items) {
-          const x = mediaSize.width - T.rightInset - it.w;
+          const x = Math.round(mediaSize.width - T.rightInset - it.w);
           const top = Math.round(it.yy - T.height / 2);
-          ctx.fillStyle = T.bg;
-          ctx.fillRect(x, top, it.w, T.height);
+          ctx.fillStyle = T.bg;                          // opaque base, then a tint of the level colour
+          box(x, top, it.w, T.height); ctx.fill();
+          ctx.globalAlpha = T.tint;
+          ctx.fillStyle = it.color;
+          box(x, top, it.w, T.height); ctx.fill();
+          ctx.globalAlpha = 1;
           ctx.strokeStyle = it.color;
           ctx.lineWidth = 1;
-          ctx.strokeRect(x + 0.5, top + 0.5, it.w - 1, T.height - 1);
+          box(x + 0.5, top + 0.5, it.w - 1, T.height - 1); ctx.stroke();
           if (Math.abs(it.yy - it.y) > 1) {            // leader back to the true price
             ctx.beginPath(); ctx.moveTo(x, it.yy); ctx.lineTo(x - 6, it.y); ctx.stroke();
           }
@@ -616,7 +646,7 @@
       autoSize: true,
       layout: { background: { color: 'transparent' }, textColor: '#8b93a1', fontSize: 10,
                 attributionLogo: true },                 // license requirement — keep ON
-      grid: { vertLines: { color: 'rgba(148,163,184,0.05)' }, horzLines: { color: 'rgba(148,163,184,0.06)' } },
+      grid: { vertLines: { color: STYLE.grid.vert }, horzLines: { color: STYLE.grid.horz } },
       rightPriceScale: { borderColor: 'rgba(148,163,184,0.15)', scaleMargins: { top: 0.06, bottom: 0.06 } },
       timeScale: { borderColor: 'rgba(148,163,184,0.15)', timeVisible: true, secondsVisible: false,
                    rightOffset: 4, tickMarkFormatter: _tickFormatter },
@@ -636,8 +666,9 @@
       bands[name] = chart.addCustomSeries(new BandView(STYLE.clouds[name], 'fill'), quiet);
     }
     candles = chart.addSeries(LWC.CandlestickSeries, {
-      upColor: '#22c55e', downColor: '#ef4444', borderVisible: false,
-      wickUpColor: '#22c55e', wickDownColor: '#ef4444',
+      // LWC draws wicks 1 CSS px wide (not configurable): a lighter wick colour reads thinner.
+      upColor: STYLE.candle.up, downColor: STYLE.candle.down, borderVisible: false,
+      wickUpColor: STYLE.candle.wickUp, wickDownColor: STYLE.candle.wickDown,
     });
     bg = new BgPrimitive();
     candles.attachPrimitive(bg);
@@ -1015,6 +1046,8 @@
   // Forming candle actually shown: server forming, overridden by the live stream for 10m,
   // or with the stream's high/low/close merged in for the forming 1h / 1d candle.
   // A stream bar is used in regular hours always; a premarket one only on 10m with Ext on.
+  // Extended-hours candles are on the main pane (10m, Ext layer on, not VIX).
+  function _extDrawn() { return tf === '10m' && !!overlays.ext && !_isVix(ticker); }
   function _liveUsable(lf) {
     if (!lf) return false;
     if (_inSession(lf.t * 1000)) return true;
@@ -1091,7 +1124,21 @@
     _renderBasisBadge();
     _safe(_renderStatus, 'status chips')();       // basis note follows tf / basis changes
     bg.breaks = Array.isArray(payload.session_breaks) ? payload.session_breaks.slice() : [];
-    bg.pre = pre.map(b => b.t);
+    if (_extDrawn()) {
+      // Ext on: grey behind every bar outside 09:30–16:00 (premarket, post, overnight), and a
+      // boundary line wherever the bars cross into or out of the regular session.
+      const out = all.filter(b => !_inSession(b.t * 1000));
+      bg.pre = out.map(b => b.t);
+      const seen = new Set(bg.breaks);
+      for (let i = 1; i < all.length; i++) {
+        if (_inSession(all[i].t * 1000) !== _inSession(all[i - 1].t * 1000) && !seen.has(all[i].t)) {
+          seen.add(all[i].t); bg.breaks.push(all[i].t);
+        }
+      }
+    } else {
+      bg.pre = pre.map(b => b.t);
+    }
+    bg.watermark = ticker ? { text: _isVix(ticker) ? 'VIX' : ticker, sub: tf === '1d' ? 'Daily' : tf } : null;
     bg.session = _todaySession(all);
     _drawLevels();
     bg.requestUpdate();

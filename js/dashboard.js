@@ -85,6 +85,7 @@
   let signalsTimer      = null;  // 60 s poll — runs only while the Signals view is visible
   let signalsSelId      = null;  // row key of the fire shown in the detail drawer
   const signalsExpanded = new Set();  // tickers whose older re-fires are expanded
+  let cockpitSigsCache  = [];    // last /api/signals page (cockpit cards) — readability strip tickers
   let univSortCol       = 'ticker';
   let univSortDir       = 1;
   let univFilters       = { cloud_10m: null, cloud_1h: null, cloud_1d: null, pm_break_state: null };
@@ -1006,6 +1007,7 @@
     try {
       const data      = await apiFetch('/api/signals');
       const sigs      = data.signals       || [];
+      cockpitSigsCache = sigs;
       const lastSigTs = data.last_signal_ts || 0;
       const isStale   = !!data.stale;
 
@@ -1089,12 +1091,15 @@
     <span>${s.ask ? 'ask $' + parseFloat(s.ask).toFixed(2) : ''}</span>
     <span class="sig-time">${fmtRelTime(s.fire_time)}</span>
   </div>
+  <div class="sig-read">${_srFreshPh(s.ticker, s.direction, s.fire_px)}${_srTapePh(s.direction)}${_csPh(s.ticker)}</div>
   ${earnHtml}
 </div>`;
         }).join('');
       }
 
       body.innerHTML = bannerHtml + cardsHtml;
+      _paintReadability(body);
+      _csLoadSoon();
       // Seed live Saty badges from watchlist cache immediately after render
       _updateSatyBadges();
     } catch (err) {
@@ -1239,15 +1244,18 @@
         const wlNewsHtml = _wn
           ? `<span class="wl-news" title="${((_wn.headline || '') + ' · ' + (_wn.source || '')).replace(/"/g, '&quot;')}">📰 ${_newsAgeStr(_wn.created_at)}</span>` : '';
         return `
-<div class="wl-row" data-ticker="${r.ticker || ''}" ${wlTipAttr}>
+<div class="wl-row${r.ticker && r.ticker === focusedTicker ? ' wl-focused' : ''}" data-ticker="${r.ticker || ''}" ${wlTipAttr}>
   <div class="wl-row-header">
     <span class="wl-ticker">${r.ticker || '?'}</span>
     <span class="wl-dir ${dirClass}">${dirArrow} ${dirLabel}</span>
     <span class="${zoneCls}">${zoneLabel}</span>${conflictBadgeHtml}${reachPillHtml}${signalMarkerHtml}${wlEarnHtml}${wlNewsHtml}
-  </div>${gaugeHtml}
+  </div>
+  <div class="wl-read">${_csPh(r.ticker)}${_srTapePh(r.direction)}</div>${gaugeHtml}
 </div>`;
       }).join('');
 
+      _paintReadability(body);
+      _csLoadSoon();
       // If we already have a ticker focused, refresh its levels and header price.
       if (focusedTicker) { renderLevels(focusedTicker); _refreshFocusedPriceStrip(); }
       // Update Saty badges on signal cards using fresh live prices
@@ -1667,6 +1675,7 @@
         _centerOverride.chain = !collapsed;
         _updateCenterLayout();
       });
+      document.getElementById('chartFullBtn')?.addEventListener('click', () => _setChartFull(!chartFull));
       document.getElementById('chartPopoutBtn')?.addEventListener('click', () => {
         const url = 'chart.html' + (focusedTicker ? '?t=' + encodeURIComponent(focusedTicker) : '');
         const w = window.open(url, 'svChartPopout', 'popup=yes,width=1200,height=760');
@@ -1760,6 +1769,7 @@
     if (!ticker) return;
     const t = ticker.toUpperCase();
     focusedTicker = t;
+    _markWlFocused();
 
     srLevelsCache         = null;
     chainArmedCloudLevels = null;
@@ -11226,13 +11236,14 @@
         : `<span class="sigv-dir ${isPut ? 'put' : 'call'}">${isPut ? '▼ P' : '▲ C'}</span>` +
           `<span class="sigv-tk">${_esc(r.ticker || '?')}</span>` +
           (r.prime_star ? '<span class="sig-star" title="PRIME star">★</span>' : '') +
-          _sigvCloudGlyph(r.ticker, univMap) + _sigvFlowGlyph(r.ticker) +
+          _sigvCloudGlyph(r.ticker, univMap) + _sigvFlowGlyph(r.ticker) + _csPh(r.ticker) +
           (opts.n > 1 ? `<span class="sigv-multi">×${opts.n} ${opts.open ? '▾' : '▸'}</span>` : '');
       const expandAttr = opts.n > 1 ? ` aria-expanded="${opts.open ? 'true' : 'false'}"` : '';
       return `<button type="button" class="${cls}" data-key="${_esc(key)}" data-ticker="${_esc(r.ticker || '')}"` +
              ` data-head="${opts.child ? 0 : 1}" data-n="${opts.n || 1}" aria-pressed="${sel ? 'true' : 'false'}"${expandAttr}>` +
         `<span class="sigv-c sigv-c-time">${r.fire_time ? _esc(_fmtClockET(r.fire_time)) : '—'}</span>` +
         `<span class="sigv-c sigv-c-tk">${tickerCell}</span>` +
+        `<span class="sigv-c sigv-c-fresh">${_srFreshPh(r.ticker, r.direction, r.fire_px)}${_srTapePh(r.direction)}</span>` +
         `<span class="sigv-c sigv-c-setup">${_sigvS(r.setup_type) || '—'}</span>` +
         `<span class="sigv-c">${_sigvTierBadge(r)}</span>` +
         `<span class="sigv-c">${_sigvContract(r)}</span>` +
@@ -11246,8 +11257,8 @@
 
     const head =
       '<div class="sigv-row sigv-head" aria-hidden="true">' +
-        ['Fired', 'Ticker', 'Setup', 'Tier', 'Contract', 'Ref ask', 'Since sig', 'Best', 'Status']
-          .map((h, i) => `<span class="sigv-c${i >= 5 && i <= 7 ? ' sigv-r' : ''}">${h}</span>`).join('') +
+        ['Fired', 'Ticker', 'From trigger', 'Setup', 'Tier', 'Contract', 'Ref ask', 'Since sig', 'Best', 'Status']
+          .map((h, i) => `<span class="sigv-c${i >= 6 && i <= 8 ? ' sigv-r' : ''}">${h}</span>`).join('') +
       '</div>';
     const body = groups.map(g => {
       const open = signalsExpanded.has(g[0].ticker);
@@ -11261,6 +11272,8 @@
     const focusKey = document.activeElement && wrap.contains(document.activeElement)
       ? document.activeElement.dataset.key : null;
     wrap.innerHTML = '<div class="sigv-table">' + head + body + '</div>';
+    _paintReadability(wrap);
+    _csLoadSoon();
     wrap.scrollTop = st; wrap.scrollLeft = sl;
     if (focusKey) {
       const el = Array.from(wrap.querySelectorAll('.sigv-row[data-key]')).find(b => b.dataset.key === focusKey);
@@ -11317,6 +11330,7 @@
       '</div>' +
       `<div class="sigv-d-sub">${_sigvContract(r)}${expiry} · ${_sigvS(r.setup_type) || '—'}` +
         (r.fire_time ? ` · fired ${dayPfx}${_esc(_fmtClockET(r.fire_time))} ET` : '') + '</div>' +
+      `<div class="sigv-d-read">${_srFreshPh(r.ticker, r.direction, r.fire_px)}${_srTapePh(r.direction)}${_csPh(r.ticker)}</div>` +
       '<div class="sigv-d-stats">' +
         `<div><span class="sigv-d-lbl">Ref ask</span><span class="sigv-d-val">${_sigvAsk(r)}</span></div>` +
         `<div><span class="sigv-d-lbl">Since sig</span><span class="sigv-d-val${_sigvPctCls(r.last_snapshot_pct)}">${_sigvPct(r.last_snapshot_pct)}</span>` +
@@ -11338,7 +11352,8 @@
         `<a class="sigv-btn" href="${_esc(_tvChartUrl(r.ticker || ''))}" target="_blank" rel="noopener noreferrer">10m chart ↗</a>` +
         `<button type="button" class="sigv-btn sigv-btn-primary" data-act="cockpit" data-ticker="${_esc(r.ticker || '')}">Open in Cockpit</button>` +
       '</div>';
-    _sigvLevelsMount(r.ticker || null, _sigvNum(r.fire_px));
+    _paintReadability(el);
+    _sigvLevelsMount(r.ticker || null, _sigvNum(r.fire_px), r.direction);
   }
 
   // ── Key levels (drawer) ────────────────────────────────────────────────────
@@ -11364,6 +11379,7 @@
   let sigvLevelsTimer        = null;
   let sigvLevelsFilter       = 'all';
   let sigvLevelsFirePx       = null;    // selected signal's underlying at fire (fire_px)
+  let sigvLevelsDir          = null;    // selected signal's direction (NEXT MTF side)
 
   function _lvF2(v) { const n = _sigvNum(v); return n == null ? '—' : n.toFixed(2); }
   function _lvSigned(n, suffix) {
@@ -11393,9 +11409,10 @@
   }
 
   // Called at the end of every _renderSignalsDrawer (ticker = null when nothing selected).
-  function _sigvLevelsMount(ticker, firePx) {
+  function _sigvLevelsMount(ticker, firePx, dir) {
     sigvLevelsTicker = ticker || null;
     sigvLevelsFirePx = firePx > 0 ? firePx : null;
+    sigvLevelsDir    = dir || null;
     if (!sigvLevelsTicker) { _sigvLevelsStopTimer(); return; }
     _sigvLevelsRender();
     _sigvLevelsLoad(sigvLevelsTicker, 0);
@@ -11448,7 +11465,7 @@
     if (entry.err) fresh += (fresh ? ' · ' : '') + 'update failed';
     const freshHtml = fresh ? `<div class="lv-fresh${entry.err ? ' stale' : ''}">${fresh}</div>` : '';
 
-    return freshHtml + _lvSummaryHtml(levels, px, atr) + _lvChipsHtml(levels) +
+    return freshHtml + _lvSummaryHtml(levels, px, atr) + _lvNextMtfHtml(levels, px, atr) + _lvChipsHtml(levels) +
       _lvFilterHtml() + '<div class="lv-body">' + _lvLadderHtml(levels, d, px, atr) +
       _lvRailHtml(levels, px, atr, sigvLevelsFirePx) + '</div>';
   }
@@ -11474,6 +11491,17 @@
         `<span class="lv-sum-src">${_sigvS(x.l.label)}${x.l.stale ? ' · stale' : ''}</span></div>`;
     };
     return '<div class="lv-sum">' + cell('Next resistance', up, 'sigv-neg') + cell('Next support', dn, 'sigv-pos') + '</div>';
+  }
+
+  // NEXT MTF line under the summary (the ladder row carries the same tag).
+  function _lvNextMtfHtml(levels, px, atr) {
+    if (!window.SignalRead || !sigvLevelsDir || px == null) return '';
+    const nm = window.SignalRead.nextMtf(levels, px, atr, sigvLevelsDir);
+    const side = window.SignalRead.isShort(sigvLevelsDir) ? 'below' : 'above';
+    if (!nm) return `<div class="lv-nextmtf lv-nextmtf-none">NEXT MTF — no 1h / daily cloud ${side} price</div>`;
+    return `<div class="lv-nextmtf" title="Nearest 1h or daily cloud edge ${side} price, in the signal's direction">` +
+      `<span class="lv-tag lv-tag-mtf">NEXT MTF</span> ${_sigvS(nm.level.label)} ${_lvF2(nm.edge)}` +
+      ` · <b>${_lvSigned(nm.pct, '%')} · ${_lvSigned(nm.atr, ' ATR')}</b></div>`;
   }
 
   // Cloud stack: price vs 10m 5/12, 10m 34/50, 1h 5/12, 1h 34/50, 1d 5/12.
@@ -11517,20 +11545,27 @@
   function _lvLadderHtml(levels, d, px, atr) {
     const vis = _lvVisible(levels);
     const BAND = { above: 'price above band', below: 'price below band', inside: 'price inside band' };
+    // NEXT MTF: nearest 1h / daily cloud edge beyond price in the signal's direction (all
+    // levels, not just the filtered ones, so the marker never moves with the filter).
+    const nm = window.SignalRead && sigvLevelsDir ? window.SignalRead.nextMtf(levels, px, atr, sigvLevelsDir) : null;
     const row = l => {
       const band = _lvIsBand(l);
       const val  = band ? `${_lvF2(l.low)}–${_lvF2(l.high)}` : _lvF2(l.price);
       const pct  = _sigvNum(l.dist_pct), a = _sigvNum(l.dist_atr);
+      const isNm = !!(nm && nm.level === l);
       const tags = (l.stale ? '<span class="lv-tag">stale</span>' : '') +
-                   (l.kind === 'gex' || l.positioning ? '<span class="lv-tag lv-tag-pos">positioning</span>' : '');
+                   (l.kind === 'gex' || l.positioning ? '<span class="lv-tag lv-tag-pos">positioning</span>' : '') +
+                   (isNm ? `<span class="lv-tag lv-tag-mtf" title="${_esc(`Next multi-timeframe cloud in the signal's direction (${window.SignalRead.isShort(sigvLevelsDir) ? 'below' : 'above'} price): ${l.label || ''} edge ${_lvF2(nm.edge)}. Nearest 1h or daily cloud edge beyond the current price.`)}">` +
+                     'NEXT MTF</span>' : '');
       let title = `${l.label || ''} · ${l.source || ''}${l.as_of ? ' · as of ' + l.as_of : ''}`;
       if (l.provisional && _sigvNum(l.provisional.low) != null) {
         title += ` · provisional (incl. forming bar) ${_lvF2(l.provisional.low)}–${_lvF2(l.provisional.high)}`;
       }
-      return `<div class="lv-row ${_lvKindCls(l)}${l.stale ? ' lv-stale' : ''}" title="${_esc(title)}">` +
+      return `<div class="lv-row ${_lvKindCls(l)}${l.stale ? ' lv-stale' : ''}${isNm ? ' lv-next-mtf' : ''}" title="${_esc(title)}">` +
         '<span class="lv-sw"></span>' +
         `<span class="lv-lbl">${_sigvS(l.label)}${tags}` +
-          (band && BAND[l.state] ? `<span class="lv-bstate">${BAND[l.state]}</span>` : '') + '</span>' +
+          (band && BAND[l.state] ? `<span class="lv-bstate">${BAND[l.state]}</span>` : '') +
+          (isNm ? `<span class="lv-bstate lv-nm-dist">edge ${_lvF2(nm.edge)} · ${_lvSigned(nm.pct, '%')} · ${_lvSigned(nm.atr, ' ATR')}</span>` : '') + '</span>' +
         `<span class="lv-px">${val}</span>` +
         `<span class="lv-dist${pct > 0 ? ' up' : pct < 0 ? ' dn' : ''}">${_lvSigned(pct, '%')}<br>${_lvSigned(a, ' ATR')}</span>` +
         `<span class="lv-bellc">${_xwBellHtml(l)}</span>` +
@@ -11605,6 +11640,252 @@
       `<text class="lv-r-lbl" x="${W / 2}" y="${T - 2}" text-anchor="middle">${_lvF2(hi)}</text>` +
       `<text class="lv-r-lbl" x="${W / 2}" y="${H}" text-anchor="middle">${_lvF2(lo)}</text></svg>`;
   }
+
+  // ── Signal readability (Batch 1) ─────────────────────────────────────────────
+  // DISPLAY ONLY — nothing here feeds signals, tiers, V6 or exits. Rules live in
+  // js/signal-read.js (window.SignalRead, node-tested); this block renders them.
+  //   • freshness "from trigger" on every signal: Signals rows, the signal drawer, cockpit cards
+  //   • 6-cloud strip: Signals rows, drawer, cockpit cards, cockpit watchlist rows —
+  //     one batched GET /api/cloud-strip?tickers=… (server cache 60 s, client TTL 60 s)
+  //   • "against tape" tag: SPY vs its 10m 34/50 (live header tick + /api/header-cells band;
+  //     falls back to the strip's SPY entry)
+  //   • ↑/↓ / Enter list keys, full chart mode (button + F, Esc exits; never remembered)
+  // Renderers emit placeholders (data-sr-* / data-cs); _paintReadability fills them from
+  // the caches, so a strip or price update never rebuilds a list.
+  const SR_ = window.SignalRead || null;
+  const CS_TTL_MS    = 60_000;
+  const CS_BATCH_MAX = 60;           // engine/levels/cloud_strip.py MAX_TICKERS
+  const SR_PAINT_MS  = 5_000;        // live price / tape repaint cadence
+  const csCache      = {};           // ticker -> { ts, data }
+  let csInFlight     = false;
+  let csSoonTimer    = null;
+
+  const _srAttr = v => _esc(v == null ? '' : String(v));
+  function _srFreshPh(t, dir, firePx) {
+    if (!t || !(_sigvNum(firePx) > 0)) return '';
+    return `<span class="sr-fresh" data-sr-fresh="1" data-t="${_srAttr(t)}" data-dir="${_srAttr(dir)}" data-fpx="${_srAttr(firePx)}"></span>`;
+  }
+  function _srTapePh(dir) {
+    return `<span class="sr-tape" data-sr-tape="1" data-dir="${_srAttr(dir)}" hidden>against tape</span>`;
+  }
+  function _csPh(t) {
+    return t ? `<span class="cs-strip" data-cs="${_srAttr(t)}" aria-label="6-cloud strip"></span>` : '';
+  }
+
+  function _srWlRow(t) { return (watchlistDataCache || []).find(r => r && r.ticker === t) || null; }
+  // Live underlying: watchlist row (10 s poll) → header tick (SPY / QQQ) → strip (stream / last 10m).
+  function _srLivePx(t) {
+    const w = _srWlRow(t);
+    if (w && _sigvNum(w.current_price) > 0) return _sigvNum(w.current_price);
+    if (window.HeaderCells && window.HeaderCells.livePriceOf) {
+      const hp = window.HeaderCells.livePriceOf(t);
+      if (hp > 0) return hp;
+    }
+    const c = csCache[t];
+    return c && c.data && _sigvNum(c.data.price) > 0 ? _sigvNum(c.data.price) : null;
+  }
+  function _srAtr(t) {
+    const c = csCache[t];
+    if (c && c.data && _sigvNum(c.data.atr) > 0) return _sigvNum(c.data.atr);
+    const w = _srWlRow(t);
+    return w && _sigvNum(w.daily_atr) > 0 ? _sigvNum(w.daily_atr) : null;
+  }
+  // → { tape, px, band } — header cells first (1 s), then the strip's SPY entry.
+  function _srTape() {
+    if (!SR_) return { tape: null };
+    const hc = window.HeaderCells && window.HeaderCells.tapeInput ? window.HeaderCells.tapeInput() : null;
+    if (hc && hc.price > 0 && hc.band) return { tape: SR_.tape(hc.price, hc.band), px: hc.price, band: hc.band };
+    const c = csCache[SR_.C.TAPE_TICKER];
+    const cl = c && c.data && Array.isArray(c.data.clouds) ? c.data.clouds.find(x => x.tf === '10m' && x.name === '34/50') : null;
+    if (cl && cl.low != null && _sigvNum(c.data.price) > 0) {
+      const band = { low: cl.low, high: cl.high };
+      return { tape: SR_.tape(c.data.price, band), px: _sigvNum(c.data.price), band };
+    }
+    return { tape: null };
+  }
+
+  const SR_STATES = ['FRESH', 'EXTENDED', 'OFFSIDE'];
+  function _paintReadability(root) {
+    if (!SR_) return;
+    const scope = root || document;
+    try {
+      scope.querySelectorAll('[data-sr-fresh]').forEach(el => {
+        const t = el.dataset.t, dir = el.dataset.dir, fpx = _sigvNum(el.dataset.fpx);
+        const px = _srLivePx(t);
+        const fr = SR_.freshness(dir, fpx, px, _srAtr(t));
+        const st = SR_STATES.includes(fr.state) ? fr.state : 'NA';
+        el.className = 'sr-fresh sr-st-' + st.toLowerCase();
+        if (fr.movePct == null) { el.textContent = ''; el.removeAttribute('title'); return; }
+        const txt = SR_.freshnessText(fr);
+        const sp = txt.indexOf(' ');
+        el.innerHTML = `<b>${_esc(txt.slice(0, sp))}</b>${_esc(txt.slice(sp))}`;
+        el.title = SR_.freshnessTip(fr, fpx, px, dir);
+      });
+      const tp = _srTape();
+      scope.querySelectorAll('[data-sr-tape]').forEach(el => {
+        const on = SR_.againstTape(el.dataset.dir, tp.tape);
+        el.hidden = !on;
+        if (on) el.title = SR_.tapeTip(el.dataset.dir, tp.tape, tp.px, tp.band);
+      });
+      scope.querySelectorAll('[data-cs]').forEach(el => {
+        const t = el.dataset.cs, c = csCache[t];
+        const strip = c && c.data && c.data.available !== false ? c.data : null;
+        const sq = SR_.stripSquares(strip);
+        const key = sq.map(s => s.cls + (s.stale ? 's' : '')).join('');
+        if (el.dataset.k !== key) {
+          el.dataset.k = key;
+          el.innerHTML = sq.map((s, i) =>
+            `<i class="cs-sq cs-${s.cls}${s.stale ? ' cs-stale' : ''}${i % 2 === 1 && i < 5 ? ' cs-gap' : ''}"></i>`).join('');
+        }
+        el.title = strip ? SR_.stripTip(t, strip) : `${t}: cloud strip loading…`;
+      });
+    } catch (e) {
+      console.warn('[readability] paint failed:', e && e.message ? e.message : e);
+    }
+  }
+
+  function _csWanted() {
+    const set = new Set([SR_ ? SR_.C.TAPE_TICKER : 'SPY']);
+    (watchlistDataCache || []).forEach(r => r && r.ticker && set.add(r.ticker));
+    (cockpitSigsCache || []).forEach(s => s && s.ticker && set.add(s.ticker));
+    if (signalsTodayCache && Array.isArray(signalsTodayCache.signals)) {
+      signalsTodayCache.signals.forEach(r => r && r.ticker && set.add(r.ticker));
+    }
+    return [...set].filter(t => /^[A-Z][A-Z0-9.]{0,9}$/.test(t));
+  }
+  function _csLoadSoon() {
+    if (csSoonTimer) return;
+    csSoonTimer = setTimeout(() => { csSoonTimer = null; _csLoad(); }, 250);   // coalesce list renders
+  }
+  async function _csLoad() {
+    if (!authToken || document.hidden || csInFlight || !SR_) return;
+    const now = Date.now();
+    const due = _csWanted().filter(t => !csCache[t] || now - csCache[t].ts >= CS_TTL_MS - 2000);
+    if (!due.length) return;
+    csInFlight = true;
+    try {
+      for (let i = 0; i < due.length; i += CS_BATCH_MAX) {
+        const chunk = due.slice(i, i + CS_BATCH_MAX);
+        try {
+          const d = await apiFetch('/api/cloud-strip?tickers=' + encodeURIComponent(chunk.join(',')));
+          const strips = d && d.strips ? d.strips : {};
+          chunk.forEach(t => {
+            // a failed ticker keeps its last good strip; the next pass retries it
+            if (strips[t] && strips[t].available !== false) csCache[t] = { ts: Date.now(), data: strips[t] };
+            else if (!csCache[t]) csCache[t] = { ts: Date.now() - CS_TTL_MS + 15_000, data: null };
+          });
+        } catch (e) {
+          console.warn('[readability] /api/cloud-strip failed:', e.message || e);
+          chunk.forEach(t => { if (!csCache[t]) csCache[t] = { ts: Date.now() - CS_TTL_MS + 15_000, data: null }; });
+        }
+      }
+    } finally {
+      csInFlight = false;
+    }
+    _paintReadability();
+  }
+  setInterval(() => { if (!document.hidden) { _paintReadability(); _csLoad(); } }, SR_PAINT_MS);
+
+  function _markWlFocused() {
+    document.querySelectorAll('#watchlistBody .wl-row').forEach(r =>
+      r.classList.toggle('wl-focused', !!focusedTicker && r.dataset.ticker === focusedTicker));
+  }
+
+  // ── keyboard: ↑/↓ through the Signals list / cockpit watchlist, Enter → cockpit ──
+  // Ignored while typing, with a modifier, or while a modal / popover is open.
+  let srKbdFocusTimer = null;
+  const SR_KBD_FOCUS_MS = 160;       // holding ↓ highlights each row; the cockpit loads where it stops
+  function _srOverlayOpen() {
+    const sel = '.dash-modal-overlay, .card-modal-overlay, .gex-modal-overlay, #cpModal, #xwPop, ' +
+                '.svg-drawer, .svg-popout, .cc-lv-pop:not([hidden])';
+    return [...document.querySelectorAll(sel)].some(el => el.getClientRects().length > 0);
+  }
+  function _cockpitVisible() { return !signalsMode && !universeMode && !journalMode && !flow0dteMode; }
+  function _srKbdSignals(e) {
+    const rows = [...document.querySelectorAll('#sigvTableWrap .sigv-row[data-key]')];
+    if (e.key === 'Enter') {
+      const r = signalsTodayCache && (signalsTodayCache.signals || []).find(x => _sigvKey(x) === signalsSelId);
+      if (!r || !r.ticker) return false;
+      _enterCockpitMode(); focusOn(r.ticker);
+      return true;
+    }
+    if (!rows.length) return false;
+    const cur = rows.findIndex(b => b.dataset.key === signalsSelId);
+    const i = SR_.stepIndex(cur, rows.length, e.key === 'ArrowDown' ? 1 : -1);
+    if (i < 0 || i === cur) return true;
+    signalsSelId = rows[i].dataset.key;
+    if (signalsTodayCache) _renderSignalsTable(signalsTodayCache);
+    _renderSignalsDrawer();
+    const sel = [...document.querySelectorAll('#sigvTableWrap .sigv-row[data-key]')].find(b => b.dataset.key === signalsSelId);
+    if (sel) { sel.scrollIntoView({ block: 'nearest' }); sel.focus({ preventScroll: true }); }
+    return true;
+  }
+  function _srKbdWatchlist(e) {
+    const rows = [...document.querySelectorAll('#watchlistBody .wl-row[data-ticker]')].filter(r => r.dataset.ticker);
+    if (!rows.length) return false;
+    const pending = rows.find(r => r.classList.contains('wl-kbd'));
+    if (e.key === 'Enter') {
+      if (!pending) return false;
+      clearTimeout(srKbdFocusTimer);
+      pending.classList.remove('wl-kbd');
+      focusOn(pending.dataset.ticker);
+      return true;
+    }
+    const curT = pending ? pending.dataset.ticker : focusedTicker;
+    const cur = rows.findIndex(r => r.dataset.ticker === curT);
+    const i = SR_.stepIndex(cur, rows.length, e.key === 'ArrowDown' ? 1 : -1);
+    if (i < 0 || i === cur) return true;
+    const t = rows[i].dataset.ticker;
+    rows.forEach(r => r.classList.toggle('wl-kbd', r === rows[i]));
+    rows[i].scrollIntoView({ block: 'nearest' });
+    clearTimeout(srKbdFocusTimer);
+    srKbdFocusTimer = setTimeout(() => {
+      document.querySelectorAll('#watchlistBody .wl-kbd').forEach(r => r.classList.remove('wl-kbd'));
+      focusOn(t);                                   // chart, chain and levels follow
+    }, SR_KBD_FOCUS_MS);
+    return true;
+  }
+
+  // ── full chart mode ──
+  // Hides the side columns and the option chain; the chart panel fills the window.
+  // Button on the chart header or F; Esc or the button exits. Not persisted.
+  let chartFull = false;
+  function _setChartFull(on) {
+    chartFull = !!on;
+    document.body.classList.toggle('cc-full', chartFull);
+    const b = document.getElementById('chartFullBtn');
+    if (b) {
+      b.classList.toggle('active', chartFull);
+      b.setAttribute('aria-pressed', String(chartFull));
+      b.title = chartFull ? 'Exit full chart (Esc or F)' : 'Full chart — hide the side columns and option chain (F)';
+    }
+    window.dispatchEvent(new Event('resize'));
+  }
+
+  function _srOnKey(e) {
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (SR_ && SR_.isTypingTarget(e.target)) return;
+    const k = e.key;
+    if (k === 'Escape') {
+      if (chartFull && !_srOverlayOpen()) _setChartFull(false);   // popovers / modals close first
+      return;
+    }
+    if (_srOverlayOpen() || !SR_) return;
+    if ((k === 'f' || k === 'F') && !e.shiftKey && _cockpitVisible()) {
+      e.preventDefault(); _setChartFull(!chartFull); return;
+    }
+    if (k !== 'ArrowDown' && k !== 'ArrowUp' && k !== 'Enter') return;
+    // Enter on a focused button is the browser's click — leave it to the button.
+    if (k === 'Enter' && e.target && e.target.closest && e.target.closest('button, a, [role="button"]') &&
+        !e.target.closest('.sigv-row')) return;
+    let used = false;
+    if (signalsMode) used = _srKbdSignals(e);
+    else if (_cockpitVisible()) used = _srKbdWatchlist(e);
+    if (used) e.preventDefault();
+  }
+  // Capture on window: runs before the popovers' own Escape handlers close them, so one
+  // Esc closes the popover and leaves full chart mode on.
+  window.addEventListener('keydown', _srOnKey, true);
 
   // ── Journal tab ───────────────────────────────────────────────────────────
 

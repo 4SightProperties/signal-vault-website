@@ -488,7 +488,22 @@
     if (!rafPending) { rafPending = true; requestAnimationFrame(() => { rafPending = false; renderAll(); }); }
   }
 
+  // For js/dashboard.js' readability tags (display only): live price of SPY / QQQ / VIX,
+  // and the tape input — SPY's live price + its 10m 34/50 band.
+  function livePriceOf(sym) {
+    if (!S[sym]) return null;
+    const lp = livePrice(sym, nowFn());
+    return lp && lp.p > 0 ? lp.p : null;
+  }
+  function tapeInput() {
+    const d = S.SPY && S.SPY.data;
+    const b = d && d.clouds && d.clouds['10m'] && d.clouds['10m']['34_50'];
+    const p = livePriceOf('SPY');
+    return b && p ? { price: p, band: { low: b.low, high: b.high, stale: !!b.stale } } : null;
+  }
+
   const api = {
+    livePriceOf, tapeInput,
     C, roundLevels, mergeLevels, allLevels, nearestAboveBelow, nearThreshold, nearLevel, tagText,
     updateTag, outlineCandidates, vixBand, changeOver, divergence, slope, cloudState, fmtLevel,
     init, setData, onTick, renderAll,
