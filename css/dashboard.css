@@ -6340,14 +6340,30 @@ body.cc-full-rail .osp { display: block; padding: 0.45rem 0.5rem 0.5rem; border-
 .osp-msg { font-size: 0.64rem; color: var(--text-muted); padding: 0.3rem 0.1rem; }
 .osp-grid { display: grid; grid-template-columns: 1fr auto; column-gap: 0.6rem; }
 .osp-grid.osp-at-on { grid-template-columns: 1fr auto auto; }
-.osp-h { font-size: 0.55rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); padding: 0 0.35rem 0.15rem; }
+.osp-h { font-size: 0.55rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); padding: 0.2rem 0.35rem 0.15rem;
+  position: sticky; top: 0; z-index: 1; background: var(--bg-card); border-bottom: 1px solid var(--border); }
+/* every strike the chain loaded; ~10 rows visible, the ticket below stays in view */
+.osp-list { max-height: 18rem; overflow-y: auto; overscroll-behavior: contain; outline: none;
+  border: 1px solid var(--border); border-radius: 4px; scrollbar-width: thin; }
+.osp-list:focus-visible { border-color: rgba(96,165,250,0.6); }
+.osp-atm-btn { padding: 0.1rem 0.4rem; font: inherit; font-size: 0.6rem; font-weight: 700; letter-spacing: 0.04em;
+  color: var(--text-secondary); background: transparent; border: 1px solid var(--border-bright); border-radius: 4px; cursor: pointer; }
+.osp-atm-btn:hover:not(:disabled) { color: var(--text-primary); border-color: rgba(96,165,250,0.6); }
+.osp-atm-btn:disabled { opacity: 0.4; cursor: default; }
 .osp-r, .osp-row > span.osp-r { text-align: right; font-variant-numeric: tabular-nums; }
 .osp-row { display: contents; cursor: pointer; font: inherit; }
 .osp-row > span { text-align: left; padding: 0.17rem 0.35rem; font-size: 0.68rem; color: var(--text-secondary); border-top: 1px solid var(--border); }
 .osp-row:hover > span { background: var(--bg-elevated); color: var(--text-primary); }
-.osp-row.osp-atm > span { color: var(--text-primary); }
+.osp-row.osp-atm > span { color: var(--text-primary); background: rgba(250,204,21,0.07); }
+.osp-row.osp-atm > span:first-child { box-shadow: inset 2px 0 0 rgba(250,204,21,0.7); }
+.osp-row > span { line-height: 1.15rem; }
 .osp-row.osp-armed > span { background: rgba(96,165,250,0.14); color: var(--text-primary); }
 .osp-row.osp-armed > span:first-child { box-shadow: inset 2px 0 0 var(--blue); }
+/* keyboard cursor: only drawn while the list has focus */
+.osp-list:focus .osp-row.osp-cur > span { --osp-c: rgba(96,165,250,0.8);
+  box-shadow: inset 0 1px 0 var(--osp-c), inset 0 -1px 0 var(--osp-c); }
+.osp-list:focus .osp-row.osp-cur > span:first-child { box-shadow: inset 0 1px 0 var(--osp-c), inset 0 -1px 0 var(--osp-c), inset 2px 0 0 var(--osp-c); }
+.osp-list:focus .osp-row.osp-cur > span:last-child { box-shadow: inset 0 1px 0 var(--osp-c), inset 0 -1px 0 var(--osp-c), inset -1px 0 0 var(--osp-c); }
 .osp-at { color: #c4b5fd; }
 
 /* ════════════════════════════════════════════════════════════════

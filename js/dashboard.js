@@ -12503,11 +12503,46 @@
   // ── Order-panel strike picker (rail mode only — the chain is hidden) ──
   // Reads the chain's own state: #chainBias / #chainExpiry and chainLastStrikesData. The
   // calls/puts toggle and expiry dropdown drive the chain's own controls (same loads); a
-  // strike click goes through _chainSelectStrike, the chain row's click path → armContract.
-  const OSP_SPAN = 5;                 // ATM ± 5 strikes
+  // strike pick goes through _chainSelectStrike, the chain row's click path → armContract.
+  // Lists every strike the chain loaded, in a fixed-height scroll box (sticky header). It
+  // re-centres on ATM when the chain context (ticker · expiry · calls/puts) changes or the
+  // rail opens; otherwise re-renders keep the scroll position. ↑/↓ move the cursor row while
+  // the list has focus, Enter arms it.
+  let _ospCtx = null;                 // 'ticker|expiry|bias' last rendered — a change re-centres
+  let _ospCenter = true;              // re-centre on the next render that has a visible list
+  let _ospCur = -1;                   // keyboard cursor (chain strike index)
+  let _ospAtm = -1;
+  function _ospAtmIdx(st) {
+    let atm = st.findIndex(s => s.is_target);
+    if (atm < 0 && chainCurrentPrice > 0) {
+      atm = 0;
+      st.forEach((s, i) => { if (Math.abs(s.strike - chainCurrentPrice) < Math.abs(st[atm].strike - chainCurrentPrice)) atm = i; });
+    }
+    return atm < 0 ? Math.floor(st.length / 2) : atm;
+  }
+  // first cell of row i (rows are display:contents — the cells carry the boxes)
+  function _ospCell(list, i) { return list.querySelector(`.osp-row[data-osp-idx="${i}"] > span`); }
+  function _ospScrollTo(list, i, mode) {
+    const c = _ospCell(list, i);
+    if (!c || !list.clientHeight) return false;
+    const head = list.querySelector('.osp-h');
+    const hh = head ? head.offsetHeight : 0;
+    const cr = c.getBoundingClientRect(), lr = list.getBoundingClientRect();
+    const top = cr.top - lr.top - list.clientTop + list.scrollTop, h = cr.height;
+    if (mode === 'center') list.scrollTop = Math.max(0, top - hh - (list.clientHeight - hh - h) / 2);
+    else if (top - hh < list.scrollTop) list.scrollTop = top - hh;
+    else if (top + h > list.scrollTop + list.clientHeight) list.scrollTop = top + h - list.clientHeight;
+    return true;
+  }
+  function _ospSetCur(list, i) {
+    _ospCur = i;
+    list.querySelectorAll('.osp-row.osp-cur').forEach(r => r.classList.remove('osp-cur'));
+    const r = list.querySelector(`.osp-row[data-osp-idx="${i}"]`);
+    if (r) { r.classList.add('osp-cur'); list.setAttribute('aria-activedescendant', r.id); }
+  }
   function _ospRender() {
     const el = document.getElementById('ordStrikePicker');
-    if (!el || chartFull !== 'rail') return;
+    if (!el || chartFull !== 'rail') { _ospCenter = true; return; }
     try {
       const biasEl = document.getElementById('chainBias'), expEl = document.getElementById('chainExpiry');
       const bias = biasEl ? biasEl.value : 'bullish';
@@ -12515,45 +12550,58 @@
       const d = chainLastStrikesData;
       const fresh = !!(d && d.bias === bias && chainLastParams && chainLastParams.ticker === focusedTicker &&
                     expEl && chainLastParams.expiry === expEl.value && Array.isArray(d.strikes) && d.strikes.length);
+      const oldList = el.querySelector('.osp-list');
+      const hadFocus = !!(oldList && oldList.contains(document.activeElement));
+      const keepTop = oldList ? oldList.scrollTop : 0;
       const head =
         `<div class="osp-head"><span class="osp-tk">${_esc(focusedTicker || '—')}</span>` +
         '<span class="osp-seg" role="group" aria-label="Calls or puts">' +
           `<button type="button" class="osp-b${bias === 'bullish' ? ' active' : ''}" data-osp-bias="bullish">calls</button>` +
           `<button type="button" class="osp-b${bias === 'bearish' ? ' active' : ''}" data-osp-bias="bearish">puts</button></span>` +
+        `<button type="button" class="osp-atm-btn" data-osp-atm title="Scroll back to the at-the-money strike"${fresh ? '' : ' disabled'}>ATM</button>` +
         `<select class="chain-select osp-exp" aria-label="Expiry"${exps.length ? '' : ' disabled'}>` +
           (exps.length ? exps.map(o => `<option value="${_esc(o.value)}"${o.value === expEl.value ? ' selected' : ''}>${_esc(o.textContent)}</option>`).join('')
                        : '<option>— expiry —</option>') + '</select></div>';
-      let body;
       if (!fresh) {
         const ph = document.querySelector('#chainBody .dash-placeholder');
-        body = `<div class="osp-msg">${_esc(ph ? ph.textContent : (focusedTicker ? 'Loading chain…' : 'Select a ticker'))}</div>`;
-      } else {
-        const st = d.strikes;
-        let atm = st.findIndex(s => s.is_target);
-        if (atm < 0 && chainCurrentPrice > 0) {
-          atm = 0;
-          st.forEach((s, i) => { if (Math.abs(s.strike - chainCurrentPrice) < Math.abs(st[atm].strike - chainCurrentPrice)) atm = i; });
-        }
-        if (atm < 0) atm = Math.floor(st.length / 2);
-        const from = Math.max(0, atm - OSP_SPAN), to = Math.min(st.length, atm + OSP_SPAN + 1);
-        const atOn = chainAtPrice != null;
-        const armedK = armedContract && armedContract.bias === bias &&
-          (armedContract.expiration == null || armedContract.expiration === expEl.value) ? armedContract.strike : null;
-        body = `<div class="osp-grid${atOn ? ' osp-at-on' : ''}"><span class="osp-h">strike</span><span class="osp-h osp-r">mid</span>` +
-          (atOn ? `<span class="osp-h osp-r" title="Projected contract value with the stock at the chart's @ price">@ ${_esc(Number(chainAtPrice).toFixed(2))}</span>` : '') +
-          st.slice(from, to).map((s, k) => {
-            const i = from + k;
-            const bid = parseFloat(s.bid) || 0, ask = parseFloat(s.ask) || 0;
-            const mid = bid > 0 ? optionMid(bid, ask) : null;
-            const at = !atOn ? '' : s._atFor !== chainAtPrice ? '…' : s.at_value == null ? '—' : '$' + Number(s.at_value).toFixed(2);
-            return `<button type="button" class="osp-row${s.is_target ? ' osp-atm' : ''}${s.strike === armedK ? ' osp-armed' : ''}" data-osp-idx="${i}"` +
-              ` title="Arm the ${_esc(String(s.strike))} ${bias === 'bullish' ? 'call' : 'put'} — same as clicking its chain row">` +
-              `<span class="osp-k"><span class="chain-badge ${_esc(s.badge || '')}">${_esc(s.badge || '')}</span> $${_esc(String(s.strike))}</span>` +
-              `<span class="osp-r">${mid != null && mid > 0 ? '$' + mid.toFixed(2) : (ask > 0 ? 'ask $' + ask.toFixed(2) : '—')}</span>` +
-              (atOn ? `<span class="osp-r osp-at">${at}</span>` : '') + '</button>';
-          }).join('') + '</div>';
+        el.innerHTML = head + `<div class="osp-msg">${_esc(ph ? ph.textContent : (focusedTicker ? 'Loading chain…' : 'Select a ticker'))}</div>`;
+        _ospCenter = true; _ospCur = -1;
+        return;
       }
+      const st = d.strikes;
+      const ctx = `${focusedTicker}|${expEl.value}|${bias}`;
+      if (ctx !== _ospCtx) { _ospCtx = ctx; _ospCenter = true; _ospCur = -1; }
+      const atm = _ospAtmIdx(st);
+      _ospAtm = atm;
+      const atOn = chainAtPrice != null;
+      const armedK = armedContract && armedContract.bias === bias &&
+        (armedContract.expiration == null || armedContract.expiration === expEl.value) ? armedContract.strike : null;
+      if (_ospCur < 0 || _ospCur >= st.length) {
+        const ai = armedK != null ? st.findIndex(s => s.strike === armedK) : -1;
+        _ospCur = ai >= 0 ? ai : atm;
+      }
+      const cp = bias === 'bullish' ? 'call' : 'put';
+      const body = `<div class="osp-list" tabindex="0" role="listbox" aria-label="Strikes — up/down to move, Enter to arm">` +
+        `<div class="osp-grid${atOn ? ' osp-at-on' : ''}"><span class="osp-h">strike</span><span class="osp-h osp-r">mid</span>` +
+        (atOn ? `<span class="osp-h osp-r" title="Projected contract value with the stock at the chart's @ price">@ ${_esc(Number(chainAtPrice).toFixed(2))}</span>` : '') +
+        st.map((s, i) => {
+          const bid = parseFloat(s.bid) || 0, ask = parseFloat(s.ask) || 0;
+          const mid = bid > 0 ? optionMid(bid, ask) : null;
+          const at = !atOn ? '' : s._atFor !== chainAtPrice ? '…' : s.at_value == null ? '—' : '$' + Number(s.at_value).toFixed(2);
+          const armed = s.strike === armedK;
+          return `<button type="button" tabindex="-1" role="option" id="osp-o${i}" aria-selected="${armed}"` +
+            ` class="osp-row${i === atm ? ' osp-atm' : ''}${armed ? ' osp-armed' : ''}${i === _ospCur ? ' osp-cur' : ''}" data-osp-idx="${i}"` +
+            ` title="Arm the ${_esc(String(s.strike))} ${cp} — same as clicking its chain row">` +
+            `<span class="osp-k"><span class="chain-badge ${_esc(s.badge || '')}">${_esc(s.badge || '')}</span> $${_esc(String(s.strike))}</span>` +
+            `<span class="osp-r">${mid != null && mid > 0 ? '$' + mid.toFixed(2) : (ask > 0 ? 'ask $' + ask.toFixed(2) : '—')}</span>` +
+            (atOn ? `<span class="osp-r osp-at">${at}</span>` : '') + '</button>';
+        }).join('') + '</div></div>';
       el.innerHTML = head + body;
+      const list = el.querySelector('.osp-list');
+      list.setAttribute('aria-activedescendant', `osp-o${_ospCur}`);
+      if (_ospCenter) { if (_ospScrollTo(list, atm, 'center')) _ospCenter = false; }   // hidden → retry next render
+      else list.scrollTop = keepTop;
+      if (hadFocus) list.focus({ preventScroll: true });
     } catch (e) {
       console.warn('[strike picker] render failed:', e && e.message ? e.message : e);
     }
@@ -12568,8 +12616,38 @@
         if (b.dataset.ospBias !== cur) document.getElementById(b.dataset.ospBias === 'bullish' ? 'chainBiasCall' : 'chainBiasPut')?.click();
         return;
       }
+      const list = el.querySelector('.osp-list');
+      if (e.target.closest('[data-osp-atm]')) {
+        if (list && _ospAtm >= 0) { _ospSetCur(list, _ospAtm); _ospScrollTo(list, _ospAtm, 'center'); list.focus({ preventScroll: true }); }
+        return;
+      }
       const r = e.target.closest('[data-osp-idx]');
-      if (r) _chainSelectStrike(parseInt(r.dataset.ospIdx, 10));
+      if (r) {
+        const i = parseInt(r.dataset.ospIdx, 10);
+        _ospCur = i;
+        if (list) list.focus({ preventScroll: true });   // keys keep working after a click
+        _chainSelectStrike(i);
+      }
+    });
+    el.addEventListener('keydown', e => {
+      const list = e.target.closest && e.target.closest('.osp-list');
+      if (!list || e.metaKey || e.ctrlKey || e.altKey) return;
+      const n = list.querySelectorAll('.osp-row').length;
+      if (!n) return;
+      let i = _ospCur < 0 ? _ospAtm : _ospCur;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') i += e.key === 'ArrowDown' ? 1 : -1;
+      else if (e.key === 'PageDown' || e.key === 'PageUp') i += e.key === 'PageDown' ? 9 : -9;
+      else if (e.key === 'Home') i = 0;
+      else if (e.key === 'End') i = n - 1;
+      else if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault(); e.stopPropagation();
+        if (_ospCur >= 0) _chainSelectStrike(_ospCur);
+        return;
+      } else return;
+      e.preventDefault(); e.stopPropagation();
+      i = Math.max(0, Math.min(n - 1, i));
+      _ospSetCur(list, i);
+      _ospScrollTo(list, i, 'nearest');
     });
     el.addEventListener('change', e => {
       if (!e.target.classList.contains('osp-exp')) return;
@@ -12595,6 +12673,8 @@
       e.preventDefault(); _setChartFull(chartFull === want ? null : want); return;
     }
     if (k !== 'ArrowDown' && k !== 'ArrowUp' && k !== 'Enter') return;
+    // the Order-panel strike picker owns the arrow keys / Enter while its list has focus
+    if (e.target && e.target.closest && e.target.closest('#ordStrikePicker .osp-list')) return;
     // Enter on a focused button is the browser's click — leave it to the button.
     if (k === 'Enter' && e.target && e.target.closest && e.target.closest('button, a, [role="button"]') &&
         !e.target.closest('.sigv-row')) return;
