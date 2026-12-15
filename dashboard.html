@@ -7,7 +7,7 @@
   <title>Signal Vault — Command Center</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="stylesheet" href="css/style.css">
-  <link rel="stylesheet" href="css/dashboard.css?v=20261218b">
+  <link rel="stylesheet" href="css/dashboard.css?v=20261218c">
 </head>
 <body>
 
@@ -194,8 +194,16 @@
                     title="Watchlist-derived ATR / structural levels panel under the chart header">ATR / structural panel ▾</button>
           </div>
         </div>
-        <button type="button" class="cc-chip cc-full-btn" id="chartFullBtn" aria-pressed="false"
-                title="Full chart — hide the side columns and option chain (F)">⛶</button>
+        <div class="cc-lv-pop-wrap cc-full-wrap">
+          <button type="button" class="cc-chip cc-full-btn" id="chartFullBtn" aria-pressed="false"
+                  title="Chart + trading rail (F) — long-press or ▾ for the pure full chart (Shift+F)">⛶</button><button
+                  type="button" class="cc-chip cc-full-menu-btn" id="chartFullMenuBtn" aria-expanded="false"
+                  aria-controls="chartFullPop" title="Full chart modes">▾</button>
+          <div class="cc-lv-pop cc-full-pop" id="chartFullPop" hidden role="menu" aria-label="Full chart modes">
+            <button type="button" class="cc-full-item" data-full="rail" role="menuitem">Chart + trading rail <kbd>F</kbd></button>
+            <button type="button" class="cc-full-item" data-full="pure" role="menuitem">Pure full chart <kbd>⇧F</kbd></button>
+          </div>
+        </div>
         <button type="button" class="cc-chip cc-popout-btn" id="chartPopoutBtn"
                 title="Open the chart in its own window (follows this cockpit's ticker)">⧉</button>
         <button type="button" class="cc-collapse-btn" id="chartCollapseBtn" aria-expanded="true"
@@ -285,6 +293,8 @@
 
       <!-- Order view (populated by armContract; hidden until a contract is armed) -->
       <div id="orderView" class="dash-panel-body" style="display:none">
+        <!-- Compact strike picker: shown only in "chart + trading rail" mode (the chain is hidden) -->
+        <div class="osp" id="ordStrikePicker" aria-label="Strike picker"></div>
         <div class="dash-placeholder" id="orderPlaceholder">Arm a contract from the chain to place an order</div>
         <div id="orderFormMount"></div>
       </div>
@@ -542,6 +552,6 @@
 <script src="js/signal-read.js?v=20261218a"></script>
 <script src="js/chart.js?v=20261218a"></script>
 <script src="js/chart-protect.js?v=20261216a"></script>
-<script src="js/dashboard.js?v=20261218a"></script>
+<script src="js/dashboard.js?v=20261218c"></script>
 </body>
 </html>

@@ -1675,7 +1675,8 @@
         _centerOverride.chain = !collapsed;
         _updateCenterLayout();
       });
-      document.getElementById('chartFullBtn')?.addEventListener('click', () => _setChartFull(!chartFull));
+      _setupFullChartControls();
+      _setupStrikePicker();
       document.getElementById('chartPopoutBtn')?.addEventListener('click', () => {
         const url = 'chart.html' + (focusedTicker ? '?t=' + encodeURIComponent(focusedTicker) : '');
         const w = window.open(url, 'svChartPopout', 'popup=yes,width=1200,height=760');
@@ -2983,6 +2984,7 @@
 
       if (!exps.length) {
         chainBody.innerHTML = '<div class="dash-placeholder">No near-term expirations (market closed or illiquid)</div>';
+        _ospRender();
         return;
       }
 
@@ -3018,6 +3020,7 @@
     }
 
     chainBody.innerHTML = '<div class="dash-placeholder">Loading chain…</div>';
+    _ospRender();
     _stopArmedQuoteLoops();
     armedContract         = null;
     chainArmedCloudLevels = null;
@@ -3045,6 +3048,7 @@
         chainBody.innerHTML = '<div class="dash-placeholder">Could not load chain</div>';
       }
     }
+    _ospRender();
   }
 
   function renderChain(strikes, bias, srCtx, opts = {}) {
@@ -3182,11 +3186,7 @@
 
     // Click-to-select a row (arms the contract for order entry)
     chainBody.querySelectorAll('table tbody tr').forEach((row, i) => {
-      row.addEventListener('click', () => {
-        chainBody.querySelectorAll('table tbody tr').forEach(r => r.classList.remove('chain-selected'));
-        row.classList.add('chain-selected');
-        armContract(strikes[i], bias);
-      });
+      row.addEventListener('click', () => _chainSelectStrike(i));
       // Hover → that strike's breakeven on the chart (calls strike + mid, puts strike − mid)
       row.addEventListener('mouseenter', () => {
         if (window.CockpitChart) window.CockpitChart.setBreakeven(_strikeBreakeven(strikes[i], bias));
@@ -3208,6 +3208,18 @@
     // Scroll ATM row into view so the center strike is always visible
     const atmRow = chainBody.querySelector('tr.chain-atm');
     if (atmRow) atmRow.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    _ospRender();
+  }
+
+  // Select chain strike i (chainLastStrikesData, set by every full renderChain): the chain
+  // row click and the Order-panel strike picker both arm through here.
+  function _chainSelectStrike(i) {
+    const d = chainLastStrikesData;
+    if (!d || !d.strikes || !d.strikes[i]) return;
+    const chainBody = document.getElementById('chainBody');
+    if (chainBody) chainBody.querySelectorAll('table tbody tr').forEach((r, j) => r.classList.toggle('chain-selected', j === i));
+    armContract(d.strikes[i], d.bias);
+    _ospRender();
   }
 
   // ── "@ price" column (chart click → /api/chain?at_price=) ───────────────────
@@ -3248,6 +3260,7 @@
       const td = tr.querySelector('td.chain-at');
       if (s && td) td.innerHTML = _atCellHtml(s);
     });
+    _ospRender();
   }
 
   function _onChartAtPrice(p) {
@@ -3638,6 +3651,7 @@
     orderFormMount.innerHTML = rightHtml;
 
     _activateOrderTab();
+    _ospRender();
 
     // Initialise per-layer broker/bot readout and entry display with current armed state
     _updateBrokerBotCols('default');
@@ -11846,20 +11860,171 @@
     return true;
   }
 
-  // ── full chart mode ──
-  // Hides the side columns and the option chain; the chart panel fills the window.
-  // Button on the chart header or F; Esc or the button exits. Not persisted.
-  let chartFull = false;
-  function _setChartFull(on) {
-    chartFull = !!on;
-    document.body.classList.toggle('cc-full', chartFull);
+  // ── full chart modes ──
+  //   'rail' (F, ⛶ click): hide the watchlist column, the option chain and the bottom strip;
+  //          the right column (Positions / History / Order) stays and the chart fills the
+  //          rest. The Order tab gets a compact strike picker (the chain is hidden).
+  //   'pure' (Shift+F, ⛶ long-press or ▾ menu): the chart panel fills the window.
+  // Esc exits either and restores the layout from before entering (chart / chain collapse
+  // overrides, right-column tab). Never persisted; always starts in normal mode.
+  let chartFull = null;               // null | 'rail' | 'pure'
+  let chartFullPrev = null;           // {override, tab, armed} snapshot taken on entering
+  const RIGHT_TABS = ['tabPositions', 'tabHistory', 'tabOrder'];
+  function _activeRightTab() { return RIGHT_TABS.find(id => document.getElementById(id)?.classList.contains('active')) || null; }
+
+  function _setChartFull(mode) {
+    const next = mode === 'rail' || mode === 'pure' ? mode : null;
+    if (next === chartFull) return;
+    if (!chartFull && next) {
+      chartFullPrev = { override: { ..._centerOverride }, tab: _activeRightTab(), armed: !!armedContract };
+    }
+    chartFull = next;
+    document.body.classList.toggle('cc-full', next === 'pure');
+    document.body.classList.toggle('cc-full-rail', next === 'rail');
+    if (next === 'rail') {
+      _activateOrderTab();
+      const ph = document.getElementById('orderPlaceholder');
+      if (ph) ph.style.display = armedContract ? 'none' : '';
+      _ospRender();
+    }
+    if (!next && chartFullPrev) {
+      const p = chartFullPrev;
+      chartFullPrev = null;
+      _centerOverride.chart = p.override.chart;
+      _centerOverride.chain = p.override.chain;
+      // back to the tab the member was on — unless a contract was armed meanwhile (ticket in use)
+      if (p.tab && p.tab !== 'tabOrder' && !(armedContract && !p.armed)) document.getElementById(p.tab)?.click();
+      _updateCenterLayout();
+    }
     const b = document.getElementById('chartFullBtn');
     if (b) {
-      b.classList.toggle('active', chartFull);
-      b.setAttribute('aria-pressed', String(chartFull));
-      b.title = chartFull ? 'Exit full chart (Esc or F)' : 'Full chart — hide the side columns and option chain (F)';
+      b.classList.toggle('active', !!next);
+      b.setAttribute('aria-pressed', String(!!next));
+      b.title = next ? 'Exit full chart (Esc)' : 'Chart + trading rail (F) — long-press or ▾ for the pure full chart (Shift+F)';
     }
+    const pop = document.getElementById('chartFullPop');
+    if (pop) pop.querySelectorAll('[data-full]').forEach(it => it.classList.toggle('active', it.dataset.full === next));
+    _fullMenu(false);
     window.dispatchEvent(new Event('resize'));
+  }
+
+  function _fullMenu(open) {
+    const pop = document.getElementById('chartFullPop'), btn = document.getElementById('chartFullMenuBtn');
+    if (!pop) return;
+    pop.hidden = !open;
+    if (btn) btn.setAttribute('aria-expanded', String(!!open));
+  }
+  function _setupFullChartControls() {
+    const btn = document.getElementById('chartFullBtn');
+    let pressT = null, longFired = false;
+    if (btn) {
+      btn.addEventListener('pointerdown', e => {
+        if (e.button !== 0) return;
+        longFired = false;
+        clearTimeout(pressT);
+        pressT = setTimeout(() => { longFired = true; _setChartFull(chartFull === 'pure' ? null : 'pure'); }, 500);
+      });
+      ['pointerup', 'pointerleave', 'pointercancel'].forEach(t => btn.addEventListener(t, () => clearTimeout(pressT)));
+      btn.addEventListener('click', e => {
+        if (longFired) { longFired = false; e.preventDefault(); return; }   // the long-press already acted
+        _setChartFull(chartFull ? null : 'rail');
+      });
+    }
+    document.getElementById('chartFullMenuBtn')?.addEventListener('click', e => {
+      e.stopPropagation();
+      _fullMenu(document.getElementById('chartFullPop').hidden);
+    });
+    document.getElementById('chartFullPop')?.addEventListener('click', e => {
+      const it = e.target.closest('[data-full]');
+      if (!it) return;
+      const m = it.dataset.full;
+      _setChartFull(chartFull === m ? null : m);
+    });
+    document.addEventListener('click', e => {
+      const pop = document.getElementById('chartFullPop');
+      if (pop && !pop.hidden && !e.target.closest('#chartFullPop, #chartFullMenuBtn')) _fullMenu(false);
+    });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') _fullMenu(false); });
+  }
+
+  // ── Order-panel strike picker (rail mode only — the chain is hidden) ──
+  // Reads the chain's own state: #chainBias / #chainExpiry and chainLastStrikesData. The
+  // calls/puts toggle and expiry dropdown drive the chain's own controls (same loads); a
+  // strike click goes through _chainSelectStrike, the chain row's click path → armContract.
+  const OSP_SPAN = 5;                 // ATM ± 5 strikes
+  function _ospRender() {
+    const el = document.getElementById('ordStrikePicker');
+    if (!el || chartFull !== 'rail') return;
+    try {
+      const biasEl = document.getElementById('chainBias'), expEl = document.getElementById('chainExpiry');
+      const bias = biasEl ? biasEl.value : 'bullish';
+      const exps = expEl ? [...expEl.options].filter(o => o.value) : [];
+      const d = chainLastStrikesData;
+      const fresh = !!(d && d.bias === bias && chainLastParams && chainLastParams.ticker === focusedTicker &&
+                    expEl && chainLastParams.expiry === expEl.value && Array.isArray(d.strikes) && d.strikes.length);
+      const head =
+        `<div class="osp-head"><span class="osp-tk">${_esc(focusedTicker || '—')}</span>` +
+        '<span class="osp-seg" role="group" aria-label="Calls or puts">' +
+          `<button type="button" class="osp-b${bias === 'bullish' ? ' active' : ''}" data-osp-bias="bullish">calls</button>` +
+          `<button type="button" class="osp-b${bias === 'bearish' ? ' active' : ''}" data-osp-bias="bearish">puts</button></span>` +
+        `<select class="chain-select osp-exp" aria-label="Expiry"${exps.length ? '' : ' disabled'}>` +
+          (exps.length ? exps.map(o => `<option value="${_esc(o.value)}"${o.value === expEl.value ? ' selected' : ''}>${_esc(o.textContent)}</option>`).join('')
+                       : '<option>— expiry —</option>') + '</select></div>';
+      let body;
+      if (!fresh) {
+        const ph = document.querySelector('#chainBody .dash-placeholder');
+        body = `<div class="osp-msg">${_esc(ph ? ph.textContent : (focusedTicker ? 'Loading chain…' : 'Select a ticker'))}</div>`;
+      } else {
+        const st = d.strikes;
+        let atm = st.findIndex(s => s.is_target);
+        if (atm < 0 && chainCurrentPrice > 0) {
+          atm = 0;
+          st.forEach((s, i) => { if (Math.abs(s.strike - chainCurrentPrice) < Math.abs(st[atm].strike - chainCurrentPrice)) atm = i; });
+        }
+        if (atm < 0) atm = Math.floor(st.length / 2);
+        const from = Math.max(0, atm - OSP_SPAN), to = Math.min(st.length, atm + OSP_SPAN + 1);
+        const atOn = chainAtPrice != null;
+        const armedK = armedContract && armedContract.bias === bias &&
+          (armedContract.expiration == null || armedContract.expiration === expEl.value) ? armedContract.strike : null;
+        body = `<div class="osp-grid${atOn ? ' osp-at-on' : ''}"><span class="osp-h">strike</span><span class="osp-h osp-r">mid</span>` +
+          (atOn ? `<span class="osp-h osp-r" title="Projected contract value with the stock at the chart's @ price">@ ${_esc(Number(chainAtPrice).toFixed(2))}</span>` : '') +
+          st.slice(from, to).map((s, k) => {
+            const i = from + k;
+            const bid = parseFloat(s.bid) || 0, ask = parseFloat(s.ask) || 0;
+            const mid = bid > 0 ? optionMid(bid, ask) : null;
+            const at = !atOn ? '' : s._atFor !== chainAtPrice ? '…' : s.at_value == null ? '—' : '$' + Number(s.at_value).toFixed(2);
+            return `<button type="button" class="osp-row${s.is_target ? ' osp-atm' : ''}${s.strike === armedK ? ' osp-armed' : ''}" data-osp-idx="${i}"` +
+              ` title="Arm the ${_esc(String(s.strike))} ${bias === 'bullish' ? 'call' : 'put'} — same as clicking its chain row">` +
+              `<span class="osp-k"><span class="chain-badge ${_esc(s.badge || '')}">${_esc(s.badge || '')}</span> $${_esc(String(s.strike))}</span>` +
+              `<span class="osp-r">${mid != null && mid > 0 ? '$' + mid.toFixed(2) : (ask > 0 ? 'ask $' + ask.toFixed(2) : '—')}</span>` +
+              (atOn ? `<span class="osp-r osp-at">${at}</span>` : '') + '</button>';
+          }).join('') + '</div>';
+      }
+      el.innerHTML = head + body;
+    } catch (e) {
+      console.warn('[strike picker] render failed:', e && e.message ? e.message : e);
+    }
+  }
+  function _setupStrikePicker() {
+    const el = document.getElementById('ordStrikePicker');
+    if (!el) return;
+    el.addEventListener('click', e => {
+      const b = e.target.closest('[data-osp-bias]');
+      if (b) {
+        const cur = document.getElementById('chainBias')?.value;
+        if (b.dataset.ospBias !== cur) document.getElementById(b.dataset.ospBias === 'bullish' ? 'chainBiasCall' : 'chainBiasPut')?.click();
+        return;
+      }
+      const r = e.target.closest('[data-osp-idx]');
+      if (r) _chainSelectStrike(parseInt(r.dataset.ospIdx, 10));
+    });
+    el.addEventListener('change', e => {
+      if (!e.target.classList.contains('osp-exp')) return;
+      const expEl = document.getElementById('chainExpiry');
+      if (!expEl || expEl.value === e.target.value) return;
+      expEl.value = e.target.value;
+      expEl.dispatchEvent(new Event('change'));          // the chain's own expiry handler
+    });
   }
 
   function _srOnKey(e) {
@@ -11867,12 +12032,14 @@
     if (SR_ && SR_.isTypingTarget(e.target)) return;
     const k = e.key;
     if (k === 'Escape') {
-      if (chartFull && !_srOverlayOpen()) _setChartFull(false);   // popovers / modals close first
+      if (chartFull && !_srOverlayOpen()) _setChartFull(null);    // popovers / modals close first
       return;
     }
     if (_srOverlayOpen() || !SR_) return;
-    if ((k === 'f' || k === 'F') && !e.shiftKey && _cockpitVisible()) {
-      e.preventDefault(); _setChartFull(!chartFull); return;
+    if ((k === 'f' || k === 'F') && _cockpitVisible()) {
+      // F = chart + trading rail, Shift+F = pure full chart; the same key again exits
+      const want = e.shiftKey ? 'pure' : 'rail';
+      e.preventDefault(); _setChartFull(chartFull === want ? null : want); return;
     }
     if (k !== 'ArrowDown' && k !== 'ArrowUp' && k !== 'Enter') return;
     // Enter on a focused button is the browser's click — leave it to the button.

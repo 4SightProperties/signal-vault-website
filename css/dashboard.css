@@ -6267,3 +6267,49 @@ body.cc-full .cc-chart-panel { position: fixed; inset: 0; z-index: 140; flex: no
 /* a collapsed chart still shows in full chart mode (the collapse state is kept for when it exits) */
 body.cc-full .cmd-col-center.cc-chart-collapsed .cc-chart-body { display: block; }
 .wl-row-header .wl-dir { white-space: nowrap; }
+
+/* Full chart "chart + trading rail" mode (F): watchlist column, option chain and bottom strip
+   hidden; the right column (Positions / History / Order) stays; the chart fills the rest. */
+.cc-full-wrap { display: inline-flex; align-items: center; }
+.cc-full-wrap .cc-full-btn { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.cc-full-wrap .cc-full-menu-btn { border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: -1px;
+  padding-left: 0.2rem; padding-right: 0.2rem; }
+.cc-full-pop { right: 0; left: auto; min-width: 190px; padding: 0.25rem; }
+.cc-full-item { display: flex; justify-content: space-between; align-items: center; gap: 0.6rem; width: 100%;
+  padding: 0.35rem 0.5rem; background: transparent; border: 0; border-radius: 4px; color: var(--text-secondary);
+  font: inherit; font-size: 0.7rem; text-align: left; cursor: pointer; }
+.cc-full-item:hover { background: var(--bg-elevated); color: var(--text-primary); }
+.cc-full-item.active { color: var(--blue); }
+.cc-full-item kbd { font: 600 0.6rem var(--font-body); color: var(--text-muted); border: 1px solid var(--border-bright);
+  border-radius: 3px; padding: 0 0.25rem; }
+
+body.cc-full-rail .cmd-main { grid-template-columns: 1fr 440px !important; }
+body.cc-full-rail .cmd-main > .cmd-col:not(.cmd-col-center):not(#rightCol),
+body.cc-full-rail .cmd-bottom-row,
+body.cc-full-rail .cmd-col-center .dash-chain-panel { display: none !important; }
+body.cc-full-rail .cmd-col-center .cc-chart-panel { flex: 1 1 auto; border-bottom: 0; }
+body.cc-full-rail .cmd-col-center.cc-chart-collapsed .cc-chart-body { display: block; }
+
+/* Order-panel strike picker (rail mode only) */
+.osp { display: none; }
+body.cc-full-rail .osp { display: block; padding: 0.45rem 0.5rem 0.5rem; border-bottom: 1px solid var(--border);
+  background: rgba(148,163,184,0.03); }
+.osp-head { display: flex; align-items: center; gap: 0.4rem; margin-bottom: 0.35rem; }
+.osp-tk { font-family: var(--font-display); font-weight: 700; font-size: 0.74rem; color: var(--text-primary); }
+.osp-seg { display: inline-flex; border: 1px solid var(--border-bright); border-radius: 4px; overflow: hidden; }
+.osp-b { padding: 0.12rem 0.5rem; background: transparent; border: 0; color: var(--text-muted); font: inherit;
+  font-size: 0.64rem; cursor: pointer; }
+.osp-b.active { background: rgba(96,165,250,0.16); color: var(--blue); }
+.osp-exp { margin-left: auto; font-size: 0.64rem; max-width: 170px; }
+.osp-msg { font-size: 0.64rem; color: var(--text-muted); padding: 0.3rem 0.1rem; }
+.osp-grid { display: grid; grid-template-columns: 1fr auto; column-gap: 0.6rem; }
+.osp-grid.osp-at-on { grid-template-columns: 1fr auto auto; }
+.osp-h { font-size: 0.55rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); padding: 0 0.35rem 0.15rem; }
+.osp-r, .osp-row > span.osp-r { text-align: right; font-variant-numeric: tabular-nums; }
+.osp-row { display: contents; cursor: pointer; font: inherit; }
+.osp-row > span { text-align: left; padding: 0.17rem 0.35rem; font-size: 0.68rem; color: var(--text-secondary); border-top: 1px solid var(--border); }
+.osp-row:hover > span { background: var(--bg-elevated); color: var(--text-primary); }
+.osp-row.osp-atm > span { color: var(--text-primary); }
+.osp-row.osp-armed > span { background: rgba(96,165,250,0.14); color: var(--text-primary); }
+.osp-row.osp-armed > span:first-child { box-shadow: inset 2px 0 0 var(--blue); }
+.osp-at { color: #c4b5fd; }
