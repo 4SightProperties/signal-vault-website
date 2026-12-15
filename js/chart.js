@@ -94,7 +94,7 @@
   ];
   const LABEL_MODES = { near4: 'nearest 4', all: 'all', none: 'none' };
   const DEFAULT_LV = {
-    on: { saty: true, atr1: true, atr075: false, pd: true, pdc: true, ah: true, pm: true, vwap: true, gex: false, sr: false,
+    on: { saty: false, atr1: true, atr075: false, pd: true, pdc: true, ah: true, pm: true, vwap: true, gex: false, sr: false,
           round: false,                         // round numbers default OFF (Batch 1b)
           z_h34_50: true, z_d5_12: true, z_d20_21: false, z_d34_50: false, z_d50_55: false },
     labels: 'near4',
@@ -326,7 +326,7 @@
   }
 
   function _loadLv() {
-    const out = { on: { ...DEFAULT_LV.on }, labels: DEFAULT_LV.labels };
+    const out = { on: { ...DEFAULT_LV.on }, labels: DEFAULT_LV.labels, satyOffDefault: true };
     try {
       const o = JSON.parse(localStorage.getItem(LV_LS) || 'null');
       if (o && typeof o === 'object') {
@@ -335,6 +335,9 @@
         }
         if (o.labels in LABEL_MODES) out.labels = o.labels;
         else if (o.labels === 'near6') out.labels = 'near4';          // pre-2026-12-14 pref
+        // Saty triggers default flipped to OFF (2026-12-15). A pref saved before that holds the
+        // old default (on), not a choice: reset it once. A later explicit toggle is kept.
+        if (!o.satyOffDefault) out.on.saty = false;
       }
     } catch (e) {
       console.warn(TAG, 'level prefs unreadable:', e.message || e);
@@ -354,8 +357,13 @@
   function _lvVisible(l) {
     const g = _lvGroup(l);
     if (g === 'gex' && !gexAllowed) return false;
+    if (g === 'saty' && satyAuto) return true;            // focused signal is a Saty cross
     return !!(g && lvPrefs.on[g]);
   }
+  // Saty triggers auto-show while the focused ticker's selected signal is a saty_cross
+  // (setSignalSetup). Never written to the saved prefs: focus on anything else (a non-Saty
+  // signal, the watchlist, search) hides them again unless the user switched them on.
+  let satyAuto = false;
   function _lvColor(key) {
     const grp = LEVEL_GROUPS.find(g => g.key === key);
     if (grp && grp.zone) return STYLE.htf[grp.ids[0]];
@@ -1736,7 +1744,7 @@
         `Gamma flip ${_num(flip.price).toFixed(2)}: ${CHIP_STATE[flip.state][1]} — dealer positioning, not a signal` +
         (flip.stale ? ' (stale)' : ''));
     }
-    el.innerHTML = '<div class="lv-chips">' + h + _dayRangeHtml() + _satyChipHtml(byId) + '</div>';
+    el.innerHTML = '<div class="lv-chips">' + h + _dayRangeHtml() + '</div>';
   }
 
   // "57% of ATR · range $4.20 / $7.35" — yellow ≥ 75 %, red ≥ 100 %.
@@ -1751,21 +1759,6 @@
     return `<span class="cc-dr ${cls}" title="${_esc(tip)}">` +
       `<span class="cc-dr-bar"><span class="cc-dr-fill" style="width:${Math.min(100, Math.max(0, pct)).toFixed(0)}%"></span></span>` +
       `${_esc(text)}</span>`;
-  }
-
-  // "Calls > 340.38 · +1 ATR 346.00 | Puts < 336.92 · −1 ATR 331.30"
-  function _satyChipHtml(byId) {
-    const p = id => (byId[id] ? _num(byId[id].price) : null);
-    const c = p('saty_call'), u = p('atr_upper_1'), pu = p('saty_put'), l = p('atr_lower_1');
-    if (c == null || pu == null) return '';
-    const stale = ['saty_call', 'saty_put'].some(id => byId[id] && byId[id].stale);
-    const calls = `C>${c.toFixed(2)}` + (u != null ? ` +1A ${u.toFixed(2)}` : '');
-    const puts  = `P<${pu.toFixed(2)}` + (l != null ? ` −1A ${l.toFixed(2)}` : '');
-    const tip = `Saty triggers (prior close ± 0.236 ATR) and ±1 ATR${stale ? ' (stale)' : ''}\n` +
-      `Calls > ${c.toFixed(2)}` + (u != null ? ` · +1 ATR ${u.toFixed(2)}` : '') + '\n' +
-      `Puts < ${pu.toFixed(2)}` + (l != null ? ` · −1 ATR ${l.toFixed(2)}` : '');
-    return `<span class="lv-chip cc-saty${stale ? ' lv-stale' : ''}" title="${_esc(tip)}">` +
-      `<span class="cc-saty-c">${_esc(calls)}</span> <span class="cc-saty-sep">|</span><span class="cc-saty-p">${_esc(puts)}</span></span>`;
   }
 
   function _notifyLevels() {
@@ -2003,8 +1996,11 @@
     for (const g of LEVEL_GROUPS) {
       if (g.key === 'gex' && !gexAllowed) continue;          // Pro: no GEX row at all
       if (g.sec) h += `<div class="cc-lv-sec">${_esc(g.sec)}</div>`;
-      h += `<label class="cc-lv-opt"${g.title ? ` title="${_esc(g.title)}"` : ''}><input type="checkbox" data-lv="${g.key}"${lvPrefs.on[g.key] ? ' checked' : ''}>` +
-        `<span class="cc-lv-sw${g.zone ? ' cc-lv-sw-zone' : g.key === 'gex' ? ' cc-lv-sw-gex' : ''}" style="background:${_lvColor(g.key)}"></span>${_esc(g.label)}</label>`;
+      const auto = g.key === 'saty' && satyAuto && !lvPrefs.on.saty;
+      const title = auto ? 'Shown because the selected signal is a Saty trigger cross; hidden again when focus moves on' : g.title;
+      h += `<label class="cc-lv-opt"${title ? ` title="${_esc(title)}"` : ''}><input type="checkbox" data-lv="${g.key}"${lvPrefs.on[g.key] ? ' checked' : ''}>` +
+        `<span class="cc-lv-sw${g.zone ? ' cc-lv-sw-zone' : g.key === 'gex' ? ' cc-lv-sw-gex' : ''}" style="background:${_lvColor(g.key)}"></span>${_esc(g.label)}` +
+        (auto ? ' <span class="cc-lv-auto">· auto (Saty signal)</span>' : '') + '</label>';
     }
     h += '<div class="cc-lv-labels" role="group" aria-label="Level labels"><span>Labels</span>';
     for (const [k, lbl] of Object.entries(LABEL_MODES)) {
@@ -2113,6 +2109,15 @@
       _loadVixLevels(true);
       window.addEventListener('storage', _safe(_onPrefsChanged, 'prefs sync'));
     }, 'init'),
+
+    // Setup type of the focused ticker's selected signal (null when focus came from the
+    // watchlist, search, header…). saty_cross → Saty triggers show without touching the pref.
+    setSignalSetup: _safe(function (setup) {
+      const next = setup === 'saty_cross';
+      if (next === satyAuto) return;
+      satyAuto = next;
+      _applyLevelPrefs();
+    }, 'signal setup'),
 
     setTicker: _safe(function (t) {
       const next = t ? String(t).toUpperCase() : null;

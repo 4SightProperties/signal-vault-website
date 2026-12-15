@@ -65,7 +65,10 @@
       const m = ev && ev.data;
       if (!m || typeof m !== 'object') return;
       try {
-        if (m.type === 'focus') follow(m.ticker);
+        if (m.type === 'focus') {
+          follow(m.ticker);
+          CockpitChart.setSignalSetup(typeof m.setup === 'string' ? m.setup : null);
+        }
         else if (m.type === 'ws' && m.msg && typeof m.msg === 'object') CockpitChart.onWsMessage(m.msg);
       } catch (e) { console.warn(TAG, 'bus message failed:', e && e.message ? e.message : e); }
     };

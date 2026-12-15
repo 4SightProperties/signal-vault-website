@@ -1081,7 +1081,7 @@
                             lines: s.setup_lines || [], gex: s.gex_line || null };
           const tipAttr = `data-tip='${JSON.stringify(_tipObj).replace(/'/g, "&#39;")}'`;
           return `
-<div class="sig-card ${s.actionable ? '' : 'stale'}" data-ticker="${s.ticker || ''}" ${tipAttr}${satyCall ? ` data-saty-call="${satyCall}" data-saty-put="${satyPut}"` : ''}>
+<div class="sig-card ${s.actionable ? '' : 'stale'}" data-ticker="${s.ticker || ''}" data-setup="${_esc(s.setup_type || '')}" ${tipAttr}${satyCall ? ` data-saty-call="${satyCall}" data-saty-put="${satyPut}"` : ''}>
   <div class="sig-card-top">
     <span class="sig-ticker">${dirStr} ${s.ticker || '?'}${starHtml}${satyHtml}${watchedHtml}</span>
     <span class="sig-tier ${tier}">${tier || '—'}</span>
@@ -1735,7 +1735,7 @@
     // Signal card click → focus ticker
     document.getElementById('signalsBody').addEventListener('click', e => {
       const card = e.target.closest('.sig-card');
-      if (card && card.dataset.ticker) focusOn(card.dataset.ticker);
+      if (card && card.dataset.ticker) focusOn(card.dataset.ticker, card.dataset.setup || null);
     });
 
     // Chain bias / expiry selector changes
@@ -1774,9 +1774,13 @@
     if (ticker) focusOn(ticker);
   }
 
-  async function focusOn(ticker) {
+  // setup: setup_type of the signal the user selected (signal card, Signals table / drawer);
+  // null from every other entry point. The chart auto-shows Saty triggers for saty_cross.
+  async function focusOn(ticker, setup) {
     if (!ticker) return;
     const t = ticker.toUpperCase();
+    const sigSetup = typeof setup === 'string' && setup ? setup : null;
+    if (window.CockpitChart && window.CockpitChart.setSignalSetup) window.CockpitChart.setSignalSetup(sigSetup);
     focusedTicker = t;
     _markWlFocused();
 
@@ -1832,7 +1836,7 @@
     _centerOverride = { chart: null, chain: null };
     if (window.CockpitChart) window.CockpitChart.setTicker(t);
     if (window.CockpitProtect) window.CockpitProtect.setTicker(t);
-    _busPost({ type: 'focus', ticker: t });
+    _busPost({ type: 'focus', ticker: t, setup: sigSetup });
     _updateCenterLayout();
     loadAnalytics(t);
     if (drawerActive === 'news' && newsInnerTab === 'ticker') {
@@ -10383,7 +10387,7 @@
     });
     document.getElementById('sigvDrawer').addEventListener('click', e => {
       const btn = e.target.closest('[data-act="cockpit"]');
-      if (btn) toCockpit(btn.dataset.ticker);
+      if (btn && btn.dataset.ticker) { _enterCockpitMode(); focusOn(btn.dataset.ticker, btn.dataset.setup || null); }
       const lvf = e.target.closest('[data-lvf]');
       if (lvf && Object.prototype.hasOwnProperty.call(SIGV_LEVELS_FILTERS, lvf.dataset.lvf)) {
         sigvLevelsFilter = lvf.dataset.lvf;
@@ -11758,7 +11762,7 @@
       '<ol class="sigv-d-life">' + life.map(l => `<li>${l}</li>`).join('') + '</ol>' +
       '<div class="sigv-d-actions">' +
         `<a class="sigv-btn" href="${_esc(_tvChartUrl(r.ticker || ''))}" target="_blank" rel="noopener noreferrer">10m chart ↗</a>` +
-        `<button type="button" class="sigv-btn sigv-btn-primary" data-act="cockpit" data-ticker="${_esc(r.ticker || '')}">Open in Cockpit</button>` +
+        `<button type="button" class="sigv-btn sigv-btn-primary" data-act="cockpit" data-ticker="${_esc(r.ticker || '')}" data-setup="${_esc(r.setup_type || '')}">Open in Cockpit</button>` +
       '</div>';
     _paintReadability(el);
     _sigvLevelsMount(r.ticker || null, _sigvNum(r.fire_px), r.direction);
@@ -12400,7 +12404,7 @@
     if (e.key === 'Enter') {
       const r = signalsTodayCache && (signalsTodayCache.signals || []).find(x => _sigvKey(x) === signalsSelId);
       if (!r || !r.ticker) return false;
-      _enterCockpitMode(); focusOn(r.ticker);
+      _enterCockpitMode(); focusOn(r.ticker, r.setup_type || null);
       return true;
     }
     if (!rows.length) return false;
