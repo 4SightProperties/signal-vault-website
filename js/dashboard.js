@@ -1052,7 +1052,7 @@
           const starHtml  = s.prime_star ? ' <span class="sig-star">★</span>' : '';
           const score     = s.conviction_score || 0;
           const scorePct  = Math.min(100, score * 10);
-          const setupStr  = s.setup_type ? `<span class="sig-setup">${s.setup_type}</span>` : '';
+          const setupStr  = _srSetupHtml(s.setup_type, s.direction, 'sig-setup');
           // Saty ATR badge — fire-time snapshot; updated live by _updateSatyBadges()
           const satyCall  = s.saty_call_trigger != null ? String(s.saty_call_trigger) : '';
           const satyPut   = s.saty_put_trigger  != null ? String(s.saty_put_trigger)  : '';
@@ -1067,9 +1067,8 @@
           // Watched tag — ticker was on today's watchlist board
           const watchedHtml = watchlistDataCache.some(r => r.ticker === s.ticker)
             ? ' <span class="sig-watched">👁 WL</span>' : '';
-          // Earnings proximity flag — hard band prominent, soft band muted (band from backend)
-          const earnHtml = s.earnings_label
-            ? `<div class="sig-earn-row"><span class="sig-earn earn-${s.earnings_band || 'soft'}" title="${s.earnings_label}">${s.earnings_label}</span></div>` : '';
+          // Earnings: Batch 1b moved this card to the live EARNINGS badge (/api/signal-context,
+          // painted into the theme line below). The fire-time label stays on the Signals drawer.
           // Tooltip data — win_probability, confidence, atr_label, setup_lines, gex_line
           const _tipObj = { wp: s.win_probability, conf: s.confidence, atr: s.atr_label,
                             lines: s.setup_lines || [], gex: s.gex_line || null };
@@ -1080,6 +1079,7 @@
     <span class="sig-ticker">${dirStr} ${s.ticker || '?'}${starHtml}${satyHtml}${watchedHtml}</span>
     <span class="sig-tier ${tier}">${tier || '—'}</span>
   </div>
+  ${_srCtxPh(s.ticker)}
   <div class="sig-score-row">
     <div class="sig-score-bar-wrap"><div class="sig-score-bar" style="width:${scorePct}%"></div></div>
     <span class="sig-score-val">${score}</span>
@@ -1091,8 +1091,7 @@
     <span>${s.ask ? 'ask $' + parseFloat(s.ask).toFixed(2) : ''}</span>
     <span class="sig-time">${fmtRelTime(s.fire_time)}</span>
   </div>
-  <div class="sig-read">${_srFreshPh(s.ticker, s.direction, s.fire_px)}${_srTapePh(s.direction)}${_csPh(s.ticker)}</div>
-  ${earnHtml}
+  <div class="sig-read">${_srFreshPh(s.ticker, s.direction, s.fire_px)}${_srTapePh(s.direction)}${_csPh(s.ticker)}${_srAtruPh(s.ticker)}</div>
 </div>`;
         }).join('');
       }
@@ -10042,8 +10041,11 @@
   let signalsFetchErr   = false;   // last poll failed — keep last good data, flag freshness
   let signalsFilters    = _loadSignalsFilters();
 
+  // Batch 1b: minPx (underlying at fire ≥, null = off), setups ({setupKey: true}, none =
+  // all), sort (SignalRead.C.SORTS). Same localStorage key — older saves keep working.
   function _defaultSignalsFilters() {
-    return { status: 'all', dir: 'both', tiers: { PRIME: true, HIGH: true, MODERATE: true, LOW: true } };
+    return { status: 'all', dir: 'both', tiers: { PRIME: true, HIGH: true, MODERATE: true, LOW: true },
+             minPx: null, setups: {}, sort: 'time' };
   }
 
   function _loadSignalsFilters() {
@@ -10057,6 +10059,12 @@
       if (saved.tiers && typeof saved.tiers === 'object') {
         SIGV_TIERS.forEach(t => { if (typeof saved.tiers[t] === 'boolean') f.tiers[t] = saved.tiers[t]; });
       }
+      const mp = parseFloat(saved.minPx);
+      if (Number.isFinite(mp) && mp > 0) f.minPx = mp;
+      if (saved.setups && typeof saved.setups === 'object') {
+        Object.keys(saved.setups).forEach(k => { if (saved.setups[k] === true && /^[a-z0-9_()]{1,32}$/.test(k)) f.setups[k] = true; });
+      }
+      if (['time', 'tier', 'fresh', 'atr'].includes(saved.sort)) f.sort = saved.sort;
     } catch (e) {
       console.warn('[signals] could not read saved filters — using defaults', e);
     }
@@ -10226,8 +10234,25 @@
             ).join('') +
           '</div>' +
           '<div class="univ-fgroup" role="group" aria-label="Direction filter">' +
-            '<span class="univ-flabel">Dir</span>' +
-            chip('dir', 'both', 'Both') + chip('dir', 'calls', 'Calls') + chip('dir', 'puts', 'Puts') +
+            '<span class="univ-flabel">Side</span>' +
+            chip('dir', 'both', 'All', ' title="Longs (calls) and shorts (puts)"') +
+            chip('dir', 'calls', 'Long', ' title="Long signals only (bullish / calls)"') +
+            chip('dir', 'puts', 'Short', ' title="Short signals only (bearish / puts)"') +
+          '</div>' +
+          '<div class="univ-fgroup" role="group" aria-label="Minimum price">' +
+            '<span class="univ-flabel" title="Hide signals whose underlying price at fire (fire_px) is below this">Min $</span>' +
+            '<input type="number" id="sigvMinPx" class="sigv-minpx" min="0" step="1" inputmode="decimal" placeholder="any" ' +
+              'title="Minimum underlying price at fire (the tracker\'s entry_stock_price). Empty = no minimum.">' +
+          '</div>' +
+          '<div class="univ-fgroup sigv-setups" role="group" aria-label="Setup type filter" id="sigvSetupChips"></div>' +
+          '<div class="univ-fgroup" role="group" aria-label="Sort">' +
+            '<span class="univ-flabel">Sort</span>' +
+            '<select id="sigvSort" class="sigv-sort" title="Order of the ticker groups (a group sorts by its newest fire).\n' +
+              'Time: newest fire first · Tier: PRIME → LOW, then newest · Freshness: FRESH (smallest move from trigger first), ' +
+              'then EXTENDED, OFFSIDE, unknown · ATR used: least of the daily ATR used today first, unknown last">' +
+              '<option value="time">Time</option><option value="tier">Tier</option>' +
+              '<option value="fresh">Freshness</option><option value="atr">ATR used</option>' +
+            '</select>' +
           '</div>' +
         '</div>' +
         '<span class="univ-freshness" id="sigvFreshness">—</span>' +
@@ -10266,6 +10291,41 @@
       });
     });
     _syncSignalsChips();
+
+    // Batch 1b controls: min price, setup chips (rebuilt per render, delegated), sort.
+    const mpEl = document.getElementById('sigvMinPx');
+    if (mpEl) {
+      mpEl.value = signalsFilters.minPx != null ? String(signalsFilters.minPx) : '';
+      let mpT = null;
+      mpEl.addEventListener('input', () => {
+        clearTimeout(mpT);
+        mpT = setTimeout(() => {
+          const v = parseFloat(mpEl.value);
+          signalsFilters.minPx = Number.isFinite(v) && v > 0 ? v : null;
+          _saveSignalsFilters();
+          if (signalsTodayCache) _renderSignalsTable(signalsTodayCache);
+        }, 250);
+      });
+    }
+    const sortEl = document.getElementById('sigvSort');
+    if (sortEl) {
+      sortEl.value = signalsFilters.sort || 'time';
+      sortEl.addEventListener('change', () => {
+        signalsFilters.sort = ['time', 'tier', 'fresh', 'atr'].includes(sortEl.value) ? sortEl.value : 'time';
+        _saveSignalsFilters();
+        if (signalsTodayCache) _renderSignalsTable(signalsTodayCache);
+      });
+    }
+    document.getElementById('sigvSetupChips')?.addEventListener('click', e => {
+      const b = e.target.closest('[data-setup]');
+      if (!b) return;
+      const k = b.dataset.setup;
+      if (k === '*') signalsFilters.setups = {};
+      else if (signalsFilters.setups[k]) delete signalsFilters.setups[k];
+      else signalsFilters.setups[k] = true;
+      _saveSignalsFilters();
+      if (signalsTodayCache) _renderSignalsTable(signalsTodayCache);
+    });
 
     // Delegated row clicks on the persistent container (survives table rebuilds).
     document.getElementById('sigvTableWrap').addEventListener('click', e => {
@@ -10379,6 +10439,10 @@
     cloud_10m_34_50: ['10m 34/50 cloud', true], cloud_1h_5_12: ['1h 5/12 cloud', true],
     cloud_1h_34_50: ['1h 34/50 cloud', true], cloud_1d_5_12: ['1d 5/12 cloud', true],
     cloud_1d_34_50: ['1d 34/50 cloud', true],
+    // Batch 1b — watch targets only (not feed lines; no feed chips)
+    pd_close: ['Prior close', false], ah_high: ['Prior-day AH high', false], ah_low: ['Prior-day AH low', false],
+    cloud_1h_20_21: ['1h 20/21 cloud', true], cloud_1d_20_21: ['1d 20/21 cloud', true],
+    cloud_1d_50_55: ['1d 50/55 cloud', true],
   };
   const XW_GROUPS = [   // [group, chip label] — mirrors catalog.FEED_GROUPS
     ['saty', 'Saty'], ['atr', '±1 ATR'], ['pd', 'PD'], ['pm', 'PM'], ['vwap', 'VWAP'],
@@ -11191,19 +11255,44 @@
 
   function _sigvFiltered(env) {
     const f = signalsFilters;
-    return (env.signals || []).filter(r => {
+    const base = (env.signals || []).filter(r => {
       if (f.status === 'live'   && r.status !== 'LIVE') return false;
       if (f.status === 'tp1'    && r.status !== 'TP1')  return false;
       if (f.status === 'closed' && !r.closed)           return false;
-      const isPut = _sigvIsPut(r.direction);
-      if (f.dir === 'calls' && isPut)  return false;
-      if (f.dir === 'puts'  && !isPut) return false;
       const t = _sigvTier(r);
       // Tiers with no chip (unknown/missing tier) have nothing to hide them, so they
       // always show.
       if (SIGV_TIERS.includes(t) && !f.tiers[t]) return false;
       return true;
     });
+    // Side (Long / Short), min price (underlying at fire) and setup types: SignalRead.filterRows.
+    if (SR_) return SR_.filterRows(base, f, { px: r => r.fire_px });
+    return base.filter(r => f.dir === 'both' || (f.dir === 'puts') === _sigvIsPut(r.direction));
+  }
+
+  // Setup-type chips: every mapped type plus any other value present today; labels are
+  // the readable base names (no Long / Short), the hover gives the internal value.
+  function _sigvRenderSetupChips(env) {
+    const host = document.getElementById('sigvSetupChips');
+    if (!host || !SR_) return;
+    const counts = {};
+    (env.signals || []).forEach(r => { const k = SR_.setupKey(r.setup_type); counts[k] = (counts[k] || 0) + 1; });
+    const keys = [...Object.keys(SR_.SETUP_NAMES), '(none)'];
+    Object.keys(counts).forEach(k => { if (!keys.includes(k)) keys.push(k); });
+    Object.keys(signalsFilters.setups).forEach(k => { if (!keys.includes(k)) keys.push(k); });
+    const sel = signalsFilters.setups;
+    const anySel = Object.keys(sel).some(k => sel[k]);
+    let h = '<span class="univ-flabel" title="Setup types to show (several allowed). None selected = all.">Setup</span>' +
+      `<button type="button" class="univ-fchip sigv-setchip${anySel ? '' : ' active'}" data-setup="*" ` +
+      `aria-pressed="${anySel ? 'false' : 'true'}" title="Show every setup type">Any</button>`;
+    keys.forEach(k => {
+      const nm = SR_.setupName(k === '(none)' ? '' : k, '');
+      const on = !!sel[k];
+      h += `<button type="button" class="univ-fchip sigv-setchip${on ? ' active' : ''}${counts[k] ? '' : ' sigv-setchip-zero'}" ` +
+        `data-setup="${_esc(k)}" aria-pressed="${on}" title="${_esc(nm.tip)}">${_esc(nm.base)} ` +
+        `<span class="sigv-chip-n">${counts[k] || 0}</span></button>`;
+    });
+    host.innerHTML = h;
   }
 
   function _renderSignalsTable(env) {
@@ -11223,7 +11312,14 @@
           .forEach((r, i) => { fireNo[_sigvKey(r)] = i + 1; });
     });
 
-    const rows = _sigvFiltered(env).slice().sort((a, b) => (b.fire_time || 0) - (a.fire_time || 0));
+    _sigvRenderSetupChips(env);
+    const filtered = _sigvFiltered(env);
+    const rows = SR_
+      ? SR_.sortRows(filtered, signalsFilters.sort, {
+          fresh: r => SR_.freshness(r.direction, r.fire_px, _srLivePx(r.ticker), _srAtr(r.ticker)),
+          atr:   r => _srAtrUsedFrac(r.ticker),
+        })
+      : filtered.slice().sort((a, b) => (b.fire_time || 0) - (a.fire_time || 0));
     if (!rows.length) {
       wrap.innerHTML = '<div class="dash-placeholder">No signals match these filters</div>';
       return;
@@ -11248,17 +11344,22 @@
       const tickerCell = opts.child
         ? `<span class="sigv-refire">↳ fire ${fireNo[key] || '?'}</span>`
         : `<span class="sigv-dir ${isPut ? 'put' : 'call'}">${isPut ? '▼ P' : '▲ C'}</span>` +
+          '<span class="sigv-tkstack"><span class="sigv-tkline">' +
           `<span class="sigv-tk">${_esc(r.ticker || '?')}</span>` +
           (r.prime_star ? '<span class="sig-star" title="PRIME star">★</span>' : '') +
-          _sigvCloudGlyph(r.ticker, univMap) + _sigvFlowGlyph(r.ticker) + _csPh(r.ticker) +
-          (opts.n > 1 ? `<span class="sigv-multi">×${opts.n} ${opts.open ? '▾' : '▸'}</span>` : '');
+          _sigvCloudGlyph(r.ticker, univMap) + _csPh(r.ticker) +
+          (opts.n > 1 ? `<span class="sigv-multi">×${opts.n} ${opts.open ? '▾' : '▸'}</span>` : '') +
+          `</span>${_srCtxPh(r.ticker)}</span>`;
       const expandAttr = opts.n > 1 ? ` aria-expanded="${opts.open ? 'true' : 'false'}"` : '';
       return `<button type="button" class="${cls}" data-key="${_esc(key)}" data-ticker="${_esc(r.ticker || '')}"` +
              ` data-head="${opts.child ? 0 : 1}" data-n="${opts.n || 1}" aria-pressed="${sel ? 'true' : 'false'}"${expandAttr}>` +
         `<span class="sigv-c sigv-c-time">${r.fire_time ? _esc(_fmtClockET(r.fire_time)) : '—'}</span>` +
         `<span class="sigv-c sigv-c-tk">${tickerCell}</span>` +
         `<span class="sigv-c sigv-c-fresh">${_srFreshPh(r.ticker, r.direction, r.fire_px)}${_srTapePh(r.direction)}</span>` +
-        `<span class="sigv-c sigv-c-setup">${_sigvS(r.setup_type) || '—'}</span>` +
+        `<span class="sigv-c sigv-c-setup">${_srSetupHtml(r.setup_type, r.direction)}</span>` +
+        `<span class="sigv-c sigv-c-atru">${opts.child ? '' : _srAtruPh(r.ticker)}</span>` +
+        `<span class="sigv-c sigv-c-flow">${opts.child ? '' : _srFlowHtml(r.ticker)}</span>` +
+        `<span class="sigv-c sigv-r sigv-c-spread">${opts.child ? '' : _srSpreadPh(r.ticker)}</span>` +
         `<span class="sigv-c">${_sigvTierBadge(r)}</span>` +
         `<span class="sigv-c">${_sigvContract(r)}</span>` +
         `<span class="sigv-c sigv-r">${_sigvAsk(r)}</span>` +
@@ -11271,8 +11372,12 @@
 
     const head =
       '<div class="sigv-row sigv-head" aria-hidden="true">' +
-        ['Fired', 'Ticker', 'From trigger', 'Setup', 'Tier', 'Contract', 'Ref ask', 'Since sig', 'Best', 'Status']
-          .map((h, i) => `<span class="sigv-c${i >= 6 && i <= 8 ? ' sigv-r' : ''}">${h}</span>`).join('') +
+        [['Fired'], ['Ticker'], ['From trigger'], ['Setup'],
+         ['ATR used', "Today's high − low ÷ daily ATR (amber ≥ 75 %, red EXHAUSTED ≥ 100 %)"],
+         ['Flow <7D', '<7DTE options flow (Universe column): glyph + estimated net premium'],
+         ['Spread', '10m 5/12 cloud width ÷ price'],
+         ['Tier'], ['Contract'], ['Ref ask'], ['Since sig'], ['Best'], ['Status']]
+          .map(([h, tip], i) => `<span class="sigv-c${i === 6 || (i >= 9 && i <= 11) ? ' sigv-r' : ''}"${tip ? ` title="${_esc(tip)}"` : ''}>${_esc(h)}</span>`).join('') +
       '</div>';
     const body = groups.map(g => {
       const open = signalsExpanded.has(g[0].ticker);
@@ -11342,9 +11447,11 @@
         (r.prime_star ? '<span class="sig-star" title="PRIME star">★</span>' : '') +
         _sigvTierBadge(r) + _sigvStatusBadge(r) +
       '</div>' +
-      `<div class="sigv-d-sub">${_sigvContract(r)}${expiry} · ${_sigvS(r.setup_type) || '—'}` +
+      `<div class="sigv-d-sub">${_sigvContract(r)}${expiry} · ${_srSetupHtml(r.setup_type, r.direction)}` +
         (r.fire_time ? ` · fired ${dayPfx}${_esc(_fmtClockET(r.fire_time))} ET` : '') + '</div>' +
       `<div class="sigv-d-read">${_srFreshPh(r.ticker, r.direction, r.fire_px)}${_srTapePh(r.direction)}${_csPh(r.ticker)}</div>` +
+      `<div class="sigv-d-read sigv-d-read2">${_srAtruPh(r.ticker)}<span class="sigv-d-kv">Spread ${_srSpreadPh(r.ticker)}</span>` +
+        `<span class="sigv-d-kv">Flow ${_srFlowHtml(r.ticker)}</span>${_srCtxPh(r.ticker)}</div>` +
       '<div class="sigv-d-stats">' +
         `<div><span class="sigv-d-lbl">Ref ask</span><span class="sigv-d-val">${_sigvAsk(r)}</span></div>` +
         `<div><span class="sigv-d-lbl">Since sig</span><span class="sigv-d-val${_sigvPctCls(r.last_snapshot_pct)}">${_sigvPct(r.last_snapshot_pct)}</span>` +
@@ -11383,9 +11490,31 @@
 
   const SIGV_LEVELS_TTL_MS   = 60_000;
   const SIGV_LEVELS_RAIL_ATR = 3;      // rail spans at most price ± 3 ATR; beyond → edge marker
+  // 'all' shows every kind except round numbers, of which only the nearest one above and
+  // the nearest one below price are kept ('rounds' lists them all).
   const SIGV_LEVELS_FILTERS  = { all: null, clouds: ['cloud'], gex: ['gex'],
-                                 price: ['saty', 'pd', 'pm', 'vwap', 'sr_zone'] };
-  const SIGV_LEVEL_KINDS     = ['cloud', 'saty', 'pd', 'pm', 'vwap', 'gex', 'sr_zone'];
+                                 price: ['saty', 'pd', 'pdc', 'ah', 'pm', 'vwap', 'sr_zone'], rounds: ['round'] };
+  const SIGV_LEVEL_KINDS     = ['cloud', 'saty', 'pd', 'pdc', 'ah', 'pm', 'vwap', 'gex', 'sr_zone', 'round'];
+  // Hover text: exactly how each Batch 1b level is computed (others keep label · source).
+  function _lvHowTip(l) {
+    const id = String(l.id || '');
+    if (l.kind === 'pdc') return 'Prior close: the official close of the last completed session (Polygon daily aggregate). ' +
+      'The Saty triggers and ±ATR levels are offsets from it.';
+    if (l.kind === 'ah') return `Prior-day after-hours ${id === 'ah_high' ? 'high' : 'low'}: ${id === 'ah_high' ? 'highest high' : 'lowest low'} ` +
+      'of the prior session\'s 5m bars starting 16:00–19:55 ET (Polygon, extended hours, bad-tick clipped)' +
+      (l.ah_bars ? ` — ${l.ah_bars} bars` : '') + '.';
+    if (l.kind === 'round') return `Round number ${_lvF2(l.price)}${l.heavy ? ' (heavy)' : ''}: SPY/QQQ every $5, $10 heavy · VIX whole ` +
+      'numbers ≥ 18 (20/25/30… heavy), below 18 only 15 and 10 · other tickers the largest 1/2.5/5×10ⁿ step ≤ 2% of price ' +
+      `(this one: $${l.round_step != null ? Number(l.round_step).toFixed(2) : '—'}), heavy at 5×/10×10ⁿ; within ±3 daily ATR of price.`;
+    const m = /^cloud_(1h|1d)_(20_21|50_55)$/.exec(id);
+    if (m) {
+      const [f, s] = m[2].split('_');
+      return `${m[1]} ${f}/${s} cloud: EMA${f} and EMA${s} of ${m[1] === '1h' ? '1h bars anchored to the 09:30 open (09:30–10:30 … 15:30–16:00)' :
+        'official daily closes'}, closed bars only — the scanner's EMA formula (close.ewm(span, adjust=False)). ` +
+        'Band = min…max of the two EMAs.';
+    }
+    return null;
+  }
   const SIGV_PRICE_SRC_LBL   = { stream: 'live stream', last_closed_10m: 'last closed 10m' };
   const sigvLevelsCache      = {};      // ticker -> { ts, data, err }
   const sigvLevelsInFlight   = new Set();
@@ -11543,16 +11672,24 @@
   }
 
   function _lvFilterHtml() {
-    const b = (v, lbl) =>
+    const b = (v, lbl, tip) =>
       `<button type="button" class="univ-fchip lv-fchip${sigvLevelsFilter === v ? ' active' : ''}"` +
-      ` data-lvf="${v}" aria-pressed="${sigvLevelsFilter === v}">${lbl}</button>`;
+      ` data-lvf="${v}" aria-pressed="${sigvLevelsFilter === v}"${tip ? ` title="${_esc(tip)}"` : ''}>${lbl}</button>`;
     return '<div class="lv-filters" role="group" aria-label="Level filter">' +
-      b('all', 'All') + b('clouds', 'Clouds') + b('gex', 'GEX') + b('price', 'Price') + '</div>';
+      b('all', 'All', 'Every level; round numbers only the nearest above and below price') + b('clouds', 'Clouds') +
+      b('gex', 'GEX') + b('price', 'Price') + b('rounds', 'Rounds', 'Every round number within ±3 daily ATR') + '</div>';
   }
 
   function _lvVisible(levels) {
     const kinds = SIGV_LEVELS_FILTERS[sigvLevelsFilter];
-    const vis = kinds ? levels.filter(l => kinds.includes(l.kind)) : levels.slice();
+    let vis = kinds ? levels.filter(l => kinds.includes(l.kind)) : levels.slice();
+    if (!kinds) {
+      // dist_pct is signed (+ = level above price): keep the nearest round each side
+      const r = vis.filter(l => l.kind === 'round' && _sigvNum(l.dist_pct) != null);
+      const up = r.filter(l => _sigvNum(l.dist_pct) > 0).sort((a, b) => a.dist_pct - b.dist_pct)[0];
+      const dn = r.filter(l => _sigvNum(l.dist_pct) <= 0).sort((a, b) => b.dist_pct - a.dist_pct)[0];
+      vis = vis.filter(l => l.kind !== 'round' || l === up || l === dn);
+    }
     return vis.sort((a, b) => _lvKey(b) - _lvKey(a));
   }
 
@@ -11572,6 +11709,8 @@
                    (isNm ? `<span class="lv-tag lv-tag-mtf" title="${_esc(`Next multi-timeframe cloud in the signal's direction (${window.SignalRead.isShort(sigvLevelsDir) ? 'below' : 'above'} price): ${l.label || ''} edge ${_lvF2(nm.edge)}. Nearest 1h or daily cloud edge beyond the current price.`)}">` +
                      'NEXT MTF</span>' : '');
       let title = `${l.label || ''} · ${l.source || ''}${l.as_of ? ' · as of ' + l.as_of : ''}`;
+      const how = _lvHowTip(l);
+      if (how) title += '\n' + how;
       if (l.provisional && _sigvNum(l.provisional.low) != null) {
         title += ` · provisional (incl. forming bar) ${_lvF2(l.provisional.low)}–${_lvF2(l.provisional.high)}`;
       }
@@ -11686,6 +11825,138 @@
     return t ? `<span class="cs-strip" data-cs="${_srAttr(t)}" aria-label="6-cloud strip"></span>` : '';
   }
 
+  // ── Batch 1b: setup names, ATR used, spread, flow, theme / catalyst badges ──
+  //   setup names  SignalRead.setupName (the one mapping table); hover = internal type
+  //   ATR used     strip day_range_pct (= /api/levels, the chart gauge's source)
+  //   spread       strip 10m 5/12 band ÷ strip price
+  //   flow         flow7dCache (the Universe <7DTE glyph cache) — glyph + premium × lean
+  //   theme / EARNINGS / NEWS   GET /api/signal-context?tickers= (file reads server side),
+  //                client TTL CTX_TTL_MS, fetched with the strip for the same tickers
+  const CTX_TTL_MS = 300_000;
+  const ctxCache   = {};             // ticker -> { ts, data }
+  let ctxInFlight  = false;
+
+  function _srSetupHtml(type, dir, cls) {
+    if (!SR_) return _sigvS(type) || '—';
+    const n = SR_.setupName(type, dir);
+    return `<span class="${cls || 'sr-setup'}${n.known ? '' : ' sr-setup-raw'}" title="${_esc(n.tip)}">${_esc(n.name)}</span>`;
+  }
+  function _srAtruPh(t) { return t ? `<span class="sr-atru" data-sr-atru="${_srAttr(t)}"></span>` : ''; }
+  function _srSpreadPh(t) { return t ? `<span class="sr-spread" data-sr-spread="${_srAttr(t)}">—</span>` : ''; }
+  function _srCtxPh(t) { return t ? `<span class="sr-ctx" data-sr-ctx="${_srAttr(t)}"></span>` : ''; }
+  function _srStrip(t) {
+    const c = csCache[t];
+    return c && c.data && c.data.available !== false ? c.data : null;
+  }
+  function _srAtrUsedFrac(t) {
+    const s = _srStrip(t);
+    return s ? _sigvNum(s.day_range_pct) : null;
+  }
+  // <7DTE flow: the Universe glyph (same cache, same states) + estimated net premium.
+  function _srFlowHtml(t) {
+    if (!t || !flow7dCache || !flow7dCache.rows) return '<span class="sr-flow sigv-dim" title="<7DTE flow: not loaded yet">—</span>';
+    const g = _flow7dCell(t);
+    const f = flow7dCache.rows[t];
+    const fn = SR_ ? SR_.flowNet(f) : null;
+    let tip, txt = '';
+    if (!f) tip = '<7DTE flow: quiet — no <7DTE contract cleared the vendor reporting floor (~200 volume).';
+    else {
+      tip = `<7DTE flow (Unusual Whales screener, 10-min sweep; the Universe column's cache):\n` +
+        `premium $${Math.round(f.premium || 0).toLocaleString()} · volume ${Math.round(f.volume || 0).toLocaleString()}` +
+        ` · vol/OI ${f.vol_oi != null ? Number(f.vol_oi).toFixed(2) : 'n/a'}` +
+        ` · intensity ${f.intensity != null ? Math.round(f.intensity) : 'unranked (thin OI)'}` +
+        ` · lean ${f.lean != null ? (f.lean >= 0 ? '+' : '') + Number(f.lean).toFixed(2) : 'n/a'}\n` +
+        'Net ≈ premium × lean. Lean = (ask-side − bid-side volume, puts sign-flipped) ÷ sided volume, so the net is an ' +
+        'estimate — the cache has no premium split by side, and aggressor side cannot tell opening from closing.';
+      if (fn) txt = `<span class="sr-flow-net ${fn.net > 0 ? 'sigv-pos' : fn.net < 0 ? 'sigv-neg' : ''}">${_esc(SR_.fmtUsd(fn.net))}</span>`;
+    }
+    if (flow7dCache.stale) tip += '\n(stale)';
+    return `<span class="sr-flow" title="${_esc(tip)}">${g.html}${txt}</span>`;
+  }
+
+  function _srCtxHtml(t) {
+    const c = ctxCache[t];
+    const d = c && c.data;
+    if (!d) return '';
+    let h = '';
+    if (d.theme && d.theme.name) {
+      h += `<span class="sr-theme" title="${_esc(`Theme: ${d.theme.name} basket (config/tickers.py TICKER_BASKET_MAP` +
+        `${d.theme.etf ? '; group proxy ' + d.theme.etf : ''}) — one basket per ticker`)}">${_esc(d.theme.name)}</span>`;
+    }
+    const e = d.earnings;
+    if (e && Number.isFinite(e.days)) {
+      const when = e.days === 0 ? 'today' : `in ${e.days}`;
+      const tm = e.time === 'premarket' ? 'before the open' : e.time === 'postmarket' ? 'after the close' : (e.time || 'time n/a');
+      const tip = `Next earnings ${e.date} (${tm}) — ${e.days === 0 ? 'today' : e.days + ' calendar day' + (e.days === 1 ? '' : 's') + ' away'}.` +
+        (e.expected_move_pct != null ? ` Options-implied move ±${Number(e.expected_move_pct).toFixed(1)}%.` : '') +
+        ` Source: the daily Unusual Whales earnings calendar cache (data/cache/earnings_cache.json), shown when 0–7 days out.` +
+        (e.stale ? ` Cache last refreshed ${e.cache_refreshed_at || 'unknown'} — may be stale.` : '');
+      h += `<span class="sr-badge sr-earn${e.days <= 3 ? ' sr-earn-hard' : ''}${e.stale ? ' sr-stale' : ''}" title="${_esc(tip)}">EARNINGS ${_esc(when)}</span>`;
+    }
+    const n = d.news;
+    if (n && n.count > 0) {
+      const lines = (n.latest || []).map(it => {
+        const ts = Date.parse(it.created_at);
+        return `${Number.isFinite(ts) ? _fmtClockET(ts / 1000) + ' ET · ' : ''}${it.headline || ''}`;
+      });
+      const tip = `${n.count} ticker-tagged headline${n.count === 1 ? '' : 's'} today (the session news feed behind the News ` +
+        `drawer — Unusual Whales headlines, RTH poller, reset each ET day). Latest:\n` + lines.join('\n');
+      h += `<span class="sr-badge sr-news" title="${_esc(tip)}">NEWS${n.count > 1 ? ' ' + n.count : ''}</span>`;
+    }
+    return h;
+  }
+
+  async function _ctxLoad(wanted) {
+    if (!authToken || document.hidden || ctxInFlight) return;
+    const now = Date.now();
+    const due = wanted.filter(t => !ctxCache[t] || now - ctxCache[t].ts >= CTX_TTL_MS - 2000);
+    if (!due.length) return;
+    ctxInFlight = true;
+    try {
+      for (let i = 0; i < due.length; i += CS_BATCH_MAX) {
+        const chunk = due.slice(i, i + CS_BATCH_MAX);
+        try {
+          const d = await apiFetch('/api/signal-context?tickers=' + encodeURIComponent(chunk.join(',')));
+          const ctx = d && d.context ? d.context : {};
+          chunk.forEach(t => { if (ctx[t]) ctxCache[t] = { ts: Date.now(), data: ctx[t] };
+                               else if (!ctxCache[t]) ctxCache[t] = { ts: Date.now() - CTX_TTL_MS + 30_000, data: null }; });
+        } catch (e) {
+          console.warn('[readability] /api/signal-context failed:', e.message || e);
+          chunk.forEach(t => { if (!ctxCache[t]) ctxCache[t] = { ts: Date.now() - CTX_TTL_MS + 30_000, data: null }; });
+        }
+      }
+    } finally {
+      ctxInFlight = false;
+    }
+    _paintReadability();
+  }
+
+  // Header countdown: "next 10m close in m:ss", ET 10-minute boundaries in regular hours.
+  function _hdrCountdownTick() {
+    let el = document.getElementById('rcCellNextClose');
+    if (!el) {
+      const anchor = document.getElementById('rcCellRisk') || document.getElementById('rcHealthCell');
+      if (!anchor || !anchor.parentNode) return;
+      el = document.createElement('div');
+      el.className = 'cmd-regime-cell cmd-rc-nextclose';
+      el.id = 'rcCellNextClose';
+      el.innerHTML = '<div class="cmd-rc-label">Next 10m close</div><div class="cmd-rc-value" id="rcNextClose"></div>';
+      el.title = 'Time to the next 10-minute bar close: ET boundaries anchored to the 09:30 open (:00, :10, :20 …), ' +
+        'Mon–Fri 09:30–16:00 ET only (exchange holidays / half days not known). The 10m clouds and signals update on these closes.';
+      anchor.parentNode.insertBefore(el, anchor);
+    }
+    const nc = SR_ ? SR_.nextClose(Date.now()) : null;
+    el.hidden = !nc;
+    el.style.display = nc ? '' : 'none';
+    if (nc) {
+      const v = document.getElementById('rcNextClose');
+      v.textContent = `in ${nc.label}`;
+      v.classList.toggle('cmd-rc-soon', nc.secs <= 30);
+      v.title = `next 10m close at ${nc.closeAt} ET`;
+    }
+  }
+  setInterval(() => { try { _hdrCountdownTick(); } catch (e) { /* display only */ } }, 1000);
+
   function _srWlRow(t) { return (watchlistDataCache || []).find(r => r && r.ticker === t) || null; }
   // Live underlying: watchlist row (10 s poll) → header tick (SPY / QQQ) → strip (stream / last 10m).
   function _srLivePx(t) {
@@ -11753,6 +12024,27 @@
         }
         el.title = strip ? SR_.stripTip(t, strip) : `${t}: cloud strip loading…`;
       });
+      // Batch 1b
+      scope.querySelectorAll('[data-sr-atru]').forEach(el => {
+        const t = el.dataset.srAtru, strip = _srStrip(t);
+        const u = SR_.atrUsed(strip ? strip.day_range_pct : null);
+        const st = ['ok', 'warn', 'exhausted'].includes(u.state) ? u.state : 'na';
+        el.className = 'sr-atru sr-atru-' + st;
+        el.textContent = u.pct == null ? (strip ? 'ATR —' : '') : SR_.atrUsedText(u);
+        el.title = u.pct == null ? (strip ? 'ATR used: no session range yet (before the open) or no daily ATR'
+                                          : 'ATR used: loading…')
+                                 : SR_.atrUsedTip(u, strip);
+      });
+      scope.querySelectorAll('[data-sr-spread]').forEach(el => {
+        const sp = SR_.cloudSpread(_srStrip(el.dataset.srSpread));
+        el.textContent = sp ? sp.pct.toFixed(2) + '%' : '—';
+        el.title = SR_.cloudSpreadTip(sp);
+      });
+      scope.querySelectorAll('[data-sr-ctx]').forEach(el => {
+        const h = _srCtxHtml(el.dataset.srCtx);
+        if (el.dataset.k !== h) { el.dataset.k = h; el.innerHTML = h; }
+        el.hidden = !h;
+      });
     } catch (e) {
       console.warn('[readability] paint failed:', e && e.message ? e.message : e);
     }
@@ -11774,6 +12066,7 @@
   async function _csLoad() {
     if (!authToken || document.hidden || csInFlight || !SR_) return;
     const now = Date.now();
+    _ctxLoad(_csWanted());          // theme / earnings / news for the same tickers (own TTL)
     const due = _csWanted().filter(t => !csCache[t] || now - csCache[t].ts >= CS_TTL_MS - 2000);
     if (!due.length) return;
     csInFlight = true;
@@ -11879,6 +12172,8 @@
       chartFullPrev = { override: { ..._centerOverride }, tab: _activeRightTab(), armed: !!armedContract };
     }
     chartFull = next;
+    // refit the visible bars to the new width once the layout settles (no empty left space)
+    try { window.CockpitChart?.refitAfterLayout?.(); } catch (e) { /* display only */ }
     document.body.classList.toggle('cc-full', next === 'pure');
     document.body.classList.toggle('cc-full-rail', next === 'rail');
     if (next === 'rail') {

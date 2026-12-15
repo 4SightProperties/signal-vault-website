@@ -72,14 +72,22 @@
     { key: 'atr1',   label: '±1 ATR',                         ids: ['atr_upper_1', 'atr_lower_1'] },
     { key: 'atr075', label: '±0.75 ATR',                      ids: ['zone_upper_075', 'zone_lower_075'] },
     { key: 'pd',     label: 'Prior day H/L',                  kind: 'pd' },
+    { key: 'pdc',    label: 'Prior close',                    kind: 'pdc',
+      title: 'Official close of the last completed session (Polygon daily bar); the Saty / ATR levels are offsets from it' },
+    { key: 'ah',     label: 'Prior-day after-hours H/L',      kind: 'ah',
+      title: "High / low of the prior session's 5m bars starting 16:00–19:55 ET (Polygon extended hours)" },
     { key: 'pm',     label: 'Premarket H/L',                  kind: 'pm' },
     { key: 'vwap',   label: 'VWAP',                           kind: 'vwap' },
     { key: 'gex',    label: 'GEX walls / flip (positioning)', kind: 'gex' },
     { key: 'sr',     label: 'S/R pivot zones',                kind: 'sr_zone' },
+    { key: 'round',  label: 'Round numbers',                  kind: 'round',
+      title: 'SPY/QQQ every $5 ($10 heavier) · VIX whole numbers ≥ 18 (20/25/30… heavier), below 18 only 15 and 10 · ' +
+             'other tickers the largest 1/2.5/5×10ⁿ step ≤ 2% of price (heavier at 5×/10×10ⁿ) · within ±3 daily ATR. Faint; heavy ones brighter.' },
   ];
   const LABEL_MODES = { near4: 'nearest 4', all: 'all', none: 'none' };
   const DEFAULT_LV = {
-    on: { saty: true, atr1: true, atr075: false, pd: true, pm: true, vwap: true, gex: false, sr: false },
+    on: { saty: true, atr1: true, atr075: false, pd: true, pdc: true, ah: true, pm: true, vwap: true, gex: false, sr: false,
+          round: false },                       // round numbers default OFF (Batch 1b)
     labels: 'near4',
   };
   // Layers popover rows (keys are DEFAULT_OVERLAYS keys); swatches come from STYLE.
@@ -127,6 +135,7 @@
     zones: { fill: 'rgba(220,80,80,0.05)', border: 'rgba(220,80,80,0.55)',
              staleFill: 'rgba(120,120,130,0.04)', staleBorder: 'rgba(120,120,130,0.40)' },
     levels: { saty: '#f5a524', pd: '#9aa0aa', pm: '#9aa0aa', vwap: '#d946ef', gex: '#8b5cf6',
+              pdc: '#cbd5e1', ah: '#7dd3fc', round: '#64748b', roundHeavy: '#94a3b8',
               stale: '#5b6170', unlabeledAlpha: '55' },
     breakeven: '#22d3ee',
     atPrice: '#a855f7',
@@ -156,12 +165,12 @@
             height: 16, padX: 6, gap: 2, radius: 3, tint: 0.14, rightInset: 7 },     // clears the ATR strip
   };
   // Cluster representative when levels merge: the line sits at that level's exact price.
-  const KIND_PRIORITY = ['gex', 'saty', 'vwap', 'pd', 'pm'];
-  const LINE_KINDS    = ['saty', 'pd', 'pm', 'gex'];   // drawn as price lines (VWAP is a curve)
+  const KIND_PRIORITY = ['gex', 'saty', 'vwap', 'pd', 'pdc', 'pm', 'ah', 'round'];
+  const LINE_KINDS    = ['saty', 'pd', 'pdc', 'ah', 'pm', 'gex', 'round'];   // drawn as price lines (VWAP is a curve)
   const SHORT_LABELS = {
     saty_call: 'Saty C', saty_put: 'Saty P', atr_upper_1: '+1 ATR', atr_lower_1: '−1 ATR',
     zone_upper_075: '+.75 ATR', zone_lower_075: '−.75 ATR', pd_high: 'PDH', pd_low: 'PDL',
-    pm_high: 'PMH', pm_low: 'PML', vwap: 'VWAP',
+    pm_high: 'PMH', pm_low: 'PML', vwap: 'VWAP', pd_close: 'PDC', ah_high: 'AHH', ah_low: 'AHL',
     gex_call_wall: 'CW', gex_put_wall: 'PW', gex_gamma_flip: 'γ flip', gex_gamma_magnet: 'γ mag',
   };
   const RIP_CELLS = [['cloud_10m_5_12', '5/12'], ['cloud_10m_34_50', '34/50']];        // 10m, as cells
@@ -282,6 +291,7 @@
   function _lvVisible(l) { const g = _lvGroup(l); return !!(g && lvPrefs.on[g]); }
   function _lvColor(key) {
     if (key === 'saty' || key === 'atr1' || key === 'atr075') return STYLE.levels.saty;
+    if (key === 'round') return STYLE.levels.roundHeavy;
     if (key === 'sr') return STYLE.zones.border;
     return STYLE.levels[key];
   }
@@ -970,7 +980,8 @@
         `title="VIX vs ${lbl} 5/12 cloud: ${st ? CHIP_STATE[st][1] : 'no data'}${l && l.stale ? ' (stale)' : ''}">${lbl} ${st ? CHIP_STATE[st][0] : '–'}</span>`;
     };
     h += ' <span class="cc-vix-sep">·</span> ' + cloud('cloud_10m_5_12', '10m') + ' ' + cloud('cloud_1h_5_12', '1h');
-    const pts = d.levels.filter(l => l && LINE_KINDS.includes(l.kind) && _num(l.price) != null)
+    // readout keeps its pre-Batch-1b kinds (no PDC / AH / round numbers)
+    const pts = d.levels.filter(l => l && ['saty', 'pd', 'pm', 'gex'].includes(l.kind) && _num(l.price) != null)
       .map(l => ({ p: _num(l.price), id: String(l.id || ''), label: String(l.label || ''), stale: !!l.stale }));
     const above = pts.filter(x => x.p > last).sort((a, b) => a.p - b.p)[0];
     const below = pts.filter(x => x.p < last).sort((a, b) => b.p - a.p)[0];
@@ -1283,7 +1294,8 @@
     }
     const pts = levels
       .filter(l => LINE_KINDS.includes(l.kind) && _num(l.price) != null)
-      .map(l => ({ price: _num(l.price), kind: l.kind, id: String(l.id || ''), label: String(l.label || ''), stale: !!l.stale }))
+      .map(l => ({ price: _num(l.price), kind: l.kind, id: String(l.id || ''), label: String(l.label || ''), stale: !!l.stale,
+                   heavy: !!l.heavy }))
       .sort((x, y) => x.price - y.price);
     if (!pts.length) return;
 
@@ -1309,16 +1321,49 @@
     }
     for (const c of clusters) {
       const isLbl = labeled.has(c);
-      const color = c.stale ? STYLE.levels.stale : STYLE.levels[c.rep.kind];
+      const color = c.stale ? STYLE.levels.stale
+        : c.rep.kind === 'round' ? (c.rep.heavy ? STYLE.levels.roundHeavy : STYLE.levels.round)
+        : STYLE.levels[c.rep.kind];
       levelLines.push(candles.createPriceLine({
         price: c.price, color: isLbl ? color : color + STYLE.levels.unlabeledAlpha, lineWidth: 1,
         lineStyle: isLbl ? 0 : 1, axisLabelVisible: false, title: '',
       }));
       if (isLbl && bg) {
-        const text = (SHORT_LABELS[c.rep.id] || c.rep.label.slice(0, 14)) + (c.items.length > 1 ? ` ×${c.items.length}` : '');
+        const name = c.rep.kind === 'round' ? 'Rnd' : (SHORT_LABELS[c.rep.id] || c.rep.label.slice(0, 14));
+        const text = name + (c.items.length > 1 ? ` ×${c.items.length}` : '');
         bg.tags.push({ price: c.price, text, color });      // stale → faded colour
       }
     }
+  }
+
+  // ── full-chart refit (Batch 1b) ───────────────────────────────────────────────
+  // LWC keeps bar spacing on resize, so a chart that gets wider shows empty space left of
+  // the first bar. On a full-chart mode change dashboard.js calls refitAfterLayout() before
+  // the layout changes; when the time scale's width actually changes (subscribeSizeChange
+  // fires after LWC applies its autoSize resize) the saved span is refitted to the new width,
+  // right edge on the latest bar + 3 bars of margin, never starting left of the first bar.
+  const REFIT_WINDOW_MS   = 1500;
+  const REFIT_FALLBACK_MS = 400;
+  let refitPending = null;           // { span, until } while a mode change is settling
+  let refitHooked  = false;
+  function _applyRefit() {
+    if (!chart || !candles || !refitPending) return;
+    const n = candles.data().length;
+    if (!n) return;
+    const to = n + 3;
+    const span = refitPending.span != null ? Math.min(refitPending.span, to) : to;
+    chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, to - span), to });
+    dbg.refits = (dbg.refits || 0) + 1;
+  }
+  function _ensureRefitHook() {
+    if (refitHooked || !chart) return;
+    refitHooked = true;
+    chart.timeScale().subscribeSizeChange(_safe(() => {
+      if (!refitPending) return;
+      if (Date.now() > refitPending.until) { refitPending = null; return; }
+      _applyRefit();
+      requestAnimationFrame(_safe(_applyRefit, 'refit frame'));   // after LWC's own repaint
+    }, 'refit size'));
   }
 
   function _pushBreakevenTag() {
@@ -1690,7 +1735,7 @@
     if (!list) return;
     let h = '';
     for (const g of LEVEL_GROUPS) {
-      h += `<label class="cc-lv-opt"><input type="checkbox" data-lv="${g.key}"${lvPrefs.on[g.key] ? ' checked' : ''}>` +
+      h += `<label class="cc-lv-opt"${g.title ? ` title="${_esc(g.title)}"` : ''}><input type="checkbox" data-lv="${g.key}"${lvPrefs.on[g.key] ? ' checked' : ''}>` +
         `<span class="cc-lv-sw" style="background:${_lvColor(g.key)}"></span>${_esc(g.label)}</label>`;
     }
     h += '<div class="cc-lv-labels" role="group" aria-label="Level labels"><span>Labels</span>';
@@ -1844,6 +1889,22 @@
                                   const d = v[v.length - 1].data(); return d[d.length - 1]; })(),
                ext: !!overlays.ext, basis, tags: bg ? bg.lastTags : [] };
     },
+
+    // Full-chart mode change (Batch 1b): call BEFORE the layout changes. Snapshots how many
+    // bars are on screen, then — once the host has resized — refits that span to the new
+    // width with the right edge on the latest bar (+ the usual 3-bar right margin), never
+    // starting left of the first bar, so a wider chart has no empty space on the left.
+    refitAfterLayout: _safe(function () {
+      if (!chart || !candles) return;
+      const r0 = chart.timeScale().getVisibleLogicalRange();
+      const n0 = candles.data().length;
+      // the span of bars on screen now (never more than every bar + the right margin)
+      refitPending = { span: r0 ? Math.max(10, Math.min(r0.to - r0.from, n0 + 3)) : null,
+                       until: Date.now() + REFIT_WINDOW_MS };
+      _ensureRefitHook();
+      // no size change at all (e.g. a layout that keeps the width): still apply once
+      setTimeout(_safe(() => { if (refitPending) _applyRefit(); }, 'refit settle'), REFIT_FALLBACK_MS);
+    }, 'refit'),
 
     // Current /api/levels payload for the focused ticker (null until loaded).
     currentLevels() { return levelsData && levelsData.ticker === ticker ? levelsData : null; },

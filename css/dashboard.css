@@ -6313,3 +6313,71 @@ body.cc-full-rail .osp { display: block; padding: 0.45rem 0.5rem 0.5rem; border-
 .osp-row.osp-armed > span { background: rgba(96,165,250,0.14); color: var(--text-primary); }
 .osp-row.osp-armed > span:first-child { box-shadow: inset 2px 0 0 var(--blue); }
 .osp-at { color: #c4b5fd; }
+
+/* ════════════════════════════════════════════════════════════════
+   Batch 1b — setup names, ATR used, spread, flow, theme / catalyst badges,
+   Signals filters, header countdown, new ladder kinds. Display only.
+   ════════════════════════════════════════════════════════════════ */
+.sr-setup { color: var(--text-secondary); cursor: help; }
+.sr-setup-raw { color: var(--text-muted); font-style: italic; }
+.sig-setup { text-transform: none; cursor: help; }
+.sigv-c-setup .sr-setup { font-size: 0.66rem; }
+
+/* ATR used — amber ≥ 75 %, red EXHAUSTED ≥ 100 % */
+.sr-atru { display: inline-block; white-space: nowrap; font-size: 0.58rem; font-weight: 600; font-variant-numeric: tabular-nums;
+  padding: 0.04rem 0.3rem; border-radius: 3px; cursor: help; color: var(--text-secondary);
+  border: 1px solid rgba(148,163,184,0.25); }
+.sr-atru:empty { display: none; }
+.sr-atru.sr-atru-warn { color: var(--warning); border-color: rgba(245,158,11,0.55); background: rgba(245,158,11,0.08); }
+.sr-atru.sr-atru-exhausted { color: #f87171; border-color: rgba(239,68,68,0.65); background: rgba(239,68,68,0.12); font-weight: 700;
+  letter-spacing: 0.03em; }
+.sr-atru.sr-atru-na { color: var(--text-muted); }
+.sig-read .sr-atru { margin-left: 0.3rem; }
+
+/* spread + flow */
+.sr-spread { font-variant-numeric: tabular-nums; cursor: help; }
+.sr-flow { display: inline-flex; align-items: center; gap: 0.3rem; cursor: help; white-space: nowrap; }
+.sr-flow-net { font-size: 0.62rem; font-variant-numeric: tabular-nums; }
+.sigv-d-kv { font-size: 0.64rem; color: var(--text-muted); margin-left: 0.5rem; display: inline-flex; align-items: center; gap: 0.25rem; }
+.sigv-d-kv .sr-spread { color: var(--text-secondary); }
+.sigv-d-read2 { margin-top: 0.25rem; }
+
+/* theme + catalyst badges (under the ticker / on cards) */
+.sr-ctx { display: inline-flex; align-items: center; gap: 0.25rem; flex-wrap: wrap; }
+.sr-ctx[hidden] { display: none; }
+.sr-theme { font-size: 0.55rem; letter-spacing: 0.05em; text-transform: uppercase; color: var(--text-muted); cursor: help;
+  white-space: nowrap; }
+.sr-badge { font-size: 0.52rem; font-weight: 700; letter-spacing: 0.05em; padding: 0.02rem 0.26rem; border-radius: 3px;
+  white-space: nowrap; cursor: help; }
+.sr-earn { color: #fbbf24; border: 1px solid rgba(251,191,36,0.55); background: rgba(251,191,36,0.08); }
+.sr-earn.sr-earn-hard { color: #f87171; border-color: rgba(239,68,68,0.6); background: rgba(239,68,68,0.1); }
+.sr-news { color: #7dd3fc; border: 1px solid rgba(125,211,252,0.5); background: rgba(125,211,252,0.08); }
+.sr-badge.sr-stale { opacity: 0.55; }
+.sigv-tkstack { display: flex; flex-direction: column; min-width: 0; gap: 0.08rem; }
+.sigv-tkline { display: flex; align-items: center; gap: 0.3rem; }
+.sig-card > .sr-ctx { margin: 0.1rem 0 0.15rem; }
+.sigv-d-read .sr-ctx { margin-left: 0.5rem; }
+
+/* Signals table: 13 columns (Batch 1b adds ATR used, Flow, Spread; Setup widened) */
+.sigv-table { min-width: 1500px; }
+.sigv-row { grid-template-columns: 64px minmax(200px, 1.2fr) 250px 140px 108px 118px 64px 86px 118px 66px 92px 66px 96px; }
+
+/* Signals toolbar additions */
+.sigv-minpx { width: 4.2rem; background: var(--bg-elevated); color: var(--text-primary); border: 1px solid var(--border);
+  border-radius: 4px; font: inherit; font-size: 0.66rem; padding: 0.12rem 0.3rem; }
+.sigv-sort { background: var(--bg-elevated); color: var(--text-primary); border: 1px solid var(--border); border-radius: 4px;
+  font: inherit; font-size: 0.66rem; padding: 0.1rem 0.25rem; cursor: pointer; }
+.sigv-setups { flex-wrap: wrap; }
+.sigv-setchip-zero:not(.active) { opacity: 0.5; }
+.sigv-filters { flex-wrap: wrap; row-gap: 0.3rem; }
+
+/* header countdown */
+.cmd-rc-nextclose .cmd-rc-value { font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+.cmd-rc-nextclose .cmd-rc-value.cmd-rc-soon { color: var(--warning); }
+.cmd-rc-nextclose { cursor: help; }
+
+/* levels ladder: new kinds */
+.lv-wrap { --lv-pdc: #cbd5e1; --lv-ah: #7dd3fc; --lv-round: #64748b; }
+.lv-k-pdc   { --lv-c: var(--lv-pdc); }
+.lv-k-ah    { --lv-c: var(--lv-ah); }
+.lv-k-round { --lv-c: var(--lv-round); }
