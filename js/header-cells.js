@@ -429,6 +429,13 @@
 
   function strip() { return document.getElementById('idxStrip'); }
 
+  // SPY / QQQ cells load that ticker into the Cockpit (js/dashboard.js sets api.onSelect).
+  const CLICKABLE = new Set(['SPY', 'QQQ']);
+  function select(sym) {
+    if (!CLICKABLE.has(sym) || typeof api.onSelect !== 'function') return;
+    try { api.onSelect(sym); } catch (e) { console.warn('[header-cells] select failed:', e); }
+  }
+
   function renderAll() {
     const el = strip();
     if (!el || el.style.display === 'none') return;
@@ -455,12 +462,22 @@
     const el = strip();
     if (!el || el.dataset.hcInit) return;
     el.dataset.hcInit = '1';
-    el.innerHTML = SYMS.map(s => `<div class="hc-cell" data-sym="${s}" tabindex="0">${cellHtml(s)}</div>`).join('');
+    el.innerHTML = SYMS.map(s => {
+      const click = CLICKABLE.has(s);
+      return `<div class="hc-cell${click ? ' hc-click' : ''}" data-sym="${s}" tabindex="0"` +
+        (click ? ` role="button" aria-label="${s} — open in Cockpit"` : '') + `>${cellHtml(s)}</div>`;
+    }).join('');
     el.querySelectorAll('.hc-cell').forEach(c => {
       c.addEventListener('mouseenter', () => showPop(c));
       c.addEventListener('mouseleave', hidePop);
       c.addEventListener('focus', () => showPop(c));
       c.addEventListener('blur', hidePop);
+      if (!CLICKABLE.has(c.dataset.sym)) return;           // VIX: no chain to trade
+      // Anywhere on the cell (not just the price) — same as typing it + Go.
+      c.addEventListener('click', () => select(c.dataset.sym));
+      c.addEventListener('keydown', e => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(c.dataset.sym); }
+      });
     });
   }
 
@@ -506,7 +523,7 @@
     livePriceOf, tapeInput,
     C, roundLevels, mergeLevels, allLevels, nearestAboveBelow, nearThreshold, nearLevel, tagText,
     updateTag, outlineCandidates, vixBand, changeOver, divergence, slope, cloudState, fmtLevel,
-    init, setData, onTick, renderAll,
+    init, setData, onTick, renderAll, select, onSelect: null,
     _state: S, _setNow(fn) { nowFn = fn; },
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

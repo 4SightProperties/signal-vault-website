@@ -981,6 +981,11 @@
     const strip  = document.getElementById('idxStrip');
     const pnlCell = document.getElementById('rcCellPnl');
     if (!strip || !window.HeaderCells) return;
+    // SPY / QQQ cell click → Cockpit + focus, exactly like the symbol box + Go. Full-chart
+    // mode (F / Shift+F) is left as is, so the new ticker loads into the full chart.
+    if (!window.HeaderCells.onSelect) {
+      window.HeaderCells.onSelect = sym => { _enterCockpitMode(); focusOn(sym); };
+    }
 
     try {
       const data = await apiFetch('/api/header-cells');
@@ -10743,7 +10748,10 @@
         `<span class="xw-w-tgt">${_esc(e.label || e.level_id || '')}</span>` +
         `<span class="xw-t">${_xwFmtTime(e.ts)}</span></div>` +
         `<div class="xw-w-meta">level ${_lvF2(e.level_value)} · px ${_lvF2(e.price)} · ` +
-        `${e.rule === 'close_10m' ? '10m close' : 'live'}${dm}${e.note ? ' · ' + _esc(e.note) : ''}</div></button>`;
+        `${e.rule === 'close_10m' ? '10m close' : 'live'}${dm}${e.note ? ' · ' + _esc(e.note) : ''}</div>` +
+        (e.held_ts ? `<div class="xw-w-held">⏸ ${_esc(_xwHoldNote(e.held_ts, e.ts))}</div>` : '') +
+        (e.conditions && e.conditions.length ? `<div class="xw-w-cond">${_xwCondResults(e.conditions)}</div>` : '') +
+        '</button>';
     }).join('');
   }
 
@@ -10784,6 +10792,33 @@
     }).join('');
   }
 
+  // Held trigger (engine/crossings/detector.py): the trigger crossed but a condition was
+  // false (blocked) or an input stale. The bot re-checks every tick and fires if the
+  // conditions come true while price is still beyond the level; it clears on a retreat
+  // past the re-arm band, after XW_HOLD_MAX_MIN, or at the session end.
+  const XW_HOLD_MAX_MIN = 60;            // mirrors detector.HOLD_MAX_MIN
+  const XW_CLEARED = { retreated: 'price retreated past the re-arm band', expired: `${XW_HOLD_MAX_MIN} min passed`,
+    session_end: 'session ended', superseded: 'replaced by a new crossing' };
+  function _xwHoldNote(heldTs, firedTs) {
+    return `fired from hold (crossed ${_xwFmtTime(heldTs).slice(0, 5)}, conditions met ${_xwFmtTime(firedTs).slice(0, 5)})`;
+  }
+  function _xwBlockHtml(b) {
+    const tip = (b.results || []).map(r => `${r.text}: ${_xwCondVal(r)}${r.ok ? ' ✓' : r.why ? ' (' + r.why + ')' : ' ✗'}`).join('\n');
+    const arrow = b.direction === 'below' ? '▼' : '▲';
+    const until = b.ts + XW_HOLD_MAX_MIN * 60;
+    if (b.held && Date.now() / 1000 < until) {
+      const stale = b.kind === 'stale';
+      return `<div class="xw-w-block${stale ? ' xw-w-stale' : ''}" title="${_esc(tip + '\nFires if the conditions come true while price is still beyond the level.')}">` +
+        `⏸ held since ${_xwFmtTime(b.ts).slice(0, 5)} · ${arrow} @ ${_lvF2(b.price)} — ${stale ? 'stale data: ' : ''}${_esc(b.failing || '')}` +
+        ` · until ${_xwFmtTime(until).slice(0, 5)}</div>`;
+    }
+    if (b.cleared === 'fired') return '';
+    const why = b.held ? XW_CLEARED.expired : (XW_CLEARED[b.cleared] || b.cleared || '');
+    const at = b.held ? until : b.cleared_ts;
+    return `<div class="xw-w-block xw-w-cleared" title="${_esc(tip)}">hold from ${_xwFmtTime(b.ts).slice(0, 5)} (${arrow} @ ${_lvF2(b.price)}) ` +
+      `cleared${at ? ' ' + _xwFmtTime(at).slice(0, 5) : ''} — ${_esc(why)}, no alert</div>`;
+  }
+
   function _xwRenderWatches() {
     const el = document.getElementById('xwList');
     if (!el) return;
@@ -10804,6 +10839,8 @@
         (w.status === 'active' ? `<button type="button" class="xw-del" data-xw-del="${w.id}" title="Delete watch">✕</button>` : '') +
         '</div>' +
         `<div class="xw-w-meta">${rule} · ${rep}${(w.channels || []).includes('dm') ? ' · DM' : ''} · ${_esc(when)}${fires}</div>` +
+        (w.conditions && w.conditions.length ? `<div class="xw-w-cond">${_esc(_xwCondLine(w.conditions))}</div>` : '') +
+        (w.status === 'active' && w.last_block ? _xwBlockHtml(w.last_block) : '') +
         (w.note ? `<div class="xw-w-note">${_esc(w.note)}</div>` : '') + '</div>';
     };
     el.innerHTML = `<div class="xw-w-head">My watches <span class="xw-sub">${active.length}${xwMax ? '/' + xwMax : ''} active</span></div>` +
@@ -10850,6 +10887,213 @@
 
   function _xwArrow(d) { return d === 'above' ? '▲' : d === 'below' ? '▼' : '▲▼'; }
 
+  // ── watch conditions (AND) — mirrors engine/crossings/conditions.py ──
+  // A watch keeps its one trigger; up to 4 conditions must ALL be true when it fires.
+  const XW_COND_MAX = 4;
+  const XW_CLOUDS = [['10m_5_12', '10m 5/12'], ['10m_34_50', '10m 34/50'], ['1h_5_12', '1h 5/12'],
+    ['1h_34_50', '1h 34/50'], ['1h_20_21', '1h 20/21'], ['d_5_12', '1d 5/12'], ['d_20_21', '1d 20/21'],
+    ['d_34_50', '1d 34/50'], ['d_50_55', '1d 50/55']];
+  const XW_LV_SHORT = { saty_call: 'Saty call', saty_put: 'Saty put', atr_upper_1: '+1 ATR',
+    atr_lower_1: '−1 ATR', zone_upper_075: '+0.75 ATR', zone_lower_075: '−0.75 ATR', pd_high: 'PDH',
+    pd_low: 'PDL', pd_close: 'PDC', pm_high: 'PMH', pm_low: 'PML', ah_high: 'AH high', ah_low: 'AH low',
+    vwap: 'VWAP' };
+  const XW_NUM_FIELDS = { price: ['Price', '25'], atr_used_pct: ['ATR used %', '60'], time_et: ['Time (ET)', '10:30'] };
+
+  function _xwLvShort(lid) {
+    if (XW_LV_SHORT[lid]) return XW_LV_SHORT[lid];
+    let m = /^cloud_(\w+?)_(\d+)_(\d+)$/.exec(lid || '');
+    if (m) return `${m[1]} ${m[2]}/${m[3]}`;
+    m = /^round_(.+)$/.exec(lid || '');
+    if (m) return 'round ' + m[1];
+    return lid || '';
+  }
+  function _xwCondLid(field) {
+    if (field.startsWith('cloud:')) { const k = field.slice(6); return 'cloud_' + k.replace(/^d_/, '1d_'); }
+    return field.startsWith('level:') ? field.slice(6) : null;
+  }
+  function _xwCondText(c) {
+    const f = c.field, op = c.op;
+    const subj = f === 'time_et' ? 'time' : f === 'atr_used_pct' ? c.subject + ' ATR used' : c.subject;
+    if (f.startsWith('level:') || f.startsWith('cloud:')) return `${subj} ${op} ${_xwLvShort(_xwCondLid(f))}`;
+    const pct = f === 'atr_used_pct' ? '%' : '';
+    if (op === 'between') return `${subj} between ${c.values[0]}–${c.values[1]}${pct}`;
+    return `${subj} ${op} ${c.value}${pct}`;
+  }
+  function _xwCondLine(conds) {
+    return conds && conds.length ? 'if ' + conds.map(_xwCondText).join(' · ') : '';
+  }
+  function _xwCondVal(r) {
+    if (r.value == null) return '—';
+    return typeof r.value === 'string' ? r.value : _lvF2(r.value) + (/ATR used/.test(r.text) ? '%' : '');
+  }
+  // Condition values recorded at fire (or block) time: "VIX < 25: 18.40 ✓ · …"
+  function _xwCondResults(results) {
+    return (results || []).map(r => `<span class="${r.ok ? 'xw-c-ok' : 'xw-c-no'}">${_esc(r.text)}: ` +
+      `${_esc(_xwCondVal(r))} ${r.ok ? '✓' : r.why ? '?' : '✗'}</span>`).join(' · ');
+  }
+
+  function _xwCondSubjects() {
+    let dl = document.getElementById('xwCondSubjects');
+    if (!dl) { dl = document.createElement('datalist'); dl.id = 'xwCondSubjects'; document.body.appendChild(dl); }
+    const set = new Set(['VIX', 'SPY', 'QQQ']);
+    (watchlistDataCache || []).forEach(r => r && r.ticker && set.add(String(r.ticker).toUpperCase()));
+    dl.innerHTML = [...set].map(t => `<option value="${_esc(t)}">`).join('');
+  }
+
+  function _xwCondFieldOpts() {
+    return '<option value="price">Price</option>' +
+      '<optgroup label="Cloud">' + XW_CLOUDS.map(([k, l]) => `<option value="cloud:${k}">${l} cloud</option>`).join('') + '</optgroup>' +
+      '<optgroup label="Level">' + Object.keys(XW_LV_SHORT).map(id =>
+        `<option value="level:${id}">${_esc(XW_LEVELS[id] ? XW_LEVELS[id][0] : XW_LV_SHORT[id])}</option>`).join('') +
+        '<option value="level:round">Round number…</option></optgroup>' +
+      '<option value="atr_used_pct">ATR used %</option><option value="time_et">Time (ET)</option>';
+  }
+
+  function _xwCondRowHtml(c) {
+    c = c || {};
+    return '<div class="xw-cond" data-xw-cond>' +
+      `<input type="text" class="xw-in xw-c-subj" list="xwCondSubjects" maxlength="10" value="${_esc(c.subject || 'SPY')}" ` +
+        'placeholder="SPY" autocomplete="off" spellcheck="false" aria-label="Subject">' +
+      `<select class="xw-c-field" aria-label="Field">${_xwCondFieldOpts()}</select>` +
+      '<select class="xw-c-op" aria-label="Operator"></select>' +
+      '<input type="text" class="xw-in xw-c-v1" inputmode="decimal" aria-label="Value">' +
+      '<span class="xw-c-and">–</span><input type="text" class="xw-in xw-c-v2" inputmode="decimal" aria-label="Second value">' +
+      '<button type="button" class="xw-del" data-xw-cdel title="Remove condition">✕</button>' +
+      '<div class="xw-c-err"></div></div>';
+  }
+
+  function _xwCondEditorHtml(px) {
+    return `<div class="xw-conds" id="${px}Conds"></div>` +
+      `<button type="button" class="xw-addc" data-xw-addc="${px}">+ Add condition</button>`;
+  }
+
+  function _xwCondKind(field) {
+    if (field.startsWith('cloud:')) return 'band';
+    if (field.startsWith('level:')) return field === 'level:round' ? 'round' : 'level';
+    return 'num';
+  }
+
+  // Ops / value inputs follow the field; VIX allows price (and time) only.
+  function _xwCondSync(row) {
+    const subj = row.querySelector('.xw-c-subj'), fSel = row.querySelector('.xw-c-field'),
+          oSel = row.querySelector('.xw-c-op'), v1 = row.querySelector('.xw-c-v1'),
+          v2 = row.querySelector('.xw-c-v2'), and = row.querySelector('.xw-c-and');
+    const vix = subj.value.trim().toUpperCase() === 'VIX';
+    fSel.querySelectorAll('option').forEach(o => { o.disabled = vix && !['price', 'time_et'].includes(o.value); });
+    if (fSel.selectedOptions[0]?.disabled) fSel.value = 'price';
+    const kind = _xwCondKind(fSel.value);
+    const ops = kind === 'num' ? ['<', '>', 'between'] : kind === 'band' ? ['above', 'below', 'inside'] : ['above', 'below'];
+    const cur = oSel.value;
+    if ([...oSel.options].map(o => o.value).join() !== ops.join()) {
+      oSel.innerHTML = ops.map(o => `<option value="${o}">${o}</option>`).join('');
+      if (ops.includes(cur)) oSel.value = cur;
+    }
+    subj.hidden = fSel.value === 'time_et';                 // time ignores the subject
+    const between = kind === 'num' && oSel.value === 'between';
+    v1.hidden = kind === 'level' || kind === 'band';
+    v1.placeholder = kind === 'round' ? 'round $' : (XW_NUM_FIELDS[fSel.value] || [])[1] || '';
+    v1.inputMode = fSel.value === 'time_et' ? 'text' : 'decimal';
+    v2.hidden = and.hidden = !between;
+    v2.placeholder = fSel.value === 'time_et' ? '11:00' : fSel.value === 'atr_used_pct' ? '90' : '';
+  }
+
+  // One row → {cond} or {err}. Same rules as the server (which re-validates: 422).
+  function _xwCondRead(row) {
+    const subject = row.querySelector('.xw-c-subj').value.trim().toUpperCase();
+    let field = row.querySelector('.xw-c-field').value;
+    const op = row.querySelector('.xw-c-op').value;
+    const r1 = row.querySelector('.xw-c-v1').value.trim(), r2 = row.querySelector('.xw-c-v2').value.trim();
+    const kind = _xwCondKind(field);
+    if (field !== 'time_et' && !/^[A-Z][A-Z0-9.]{0,9}$/.test(subject)) return { err: 'Enter a ticker or VIX.' };
+    if (subject === 'VIX' && !['price', 'time_et'].includes(field)) return { err: 'VIX: price only.' };
+    if (kind === 'band' || kind === 'level') return { cond: { subject, field, op } };
+    if (kind === 'round') {
+      const v = parseFloat(r1);
+      if (!(v > 0)) return { err: 'Enter the round-number price.' };
+      return { cond: { subject, field: 'level:round_' + String(+v.toFixed(2)), op } };
+    }
+    const isT = field === 'time_et';
+    const conv = x => {
+      if (isT) { const m = /^(\d{1,2}):(\d{2})$/.exec(x); return m && +m[1] < 24 && +m[2] < 60 ? m[1].padStart(2, '0') + ':' + m[2] : null; }
+      const v = x === '' ? NaN : Number(x); return isFinite(v) ? v : null;
+    };
+    const key = x => (isT ? +x.slice(0, 2) * 60 + +x.slice(3) : x);
+    const a = conv(r1);
+    if (a == null) return { err: isT ? 'Time as HH:MM (ET).' : 'Enter a number.' };
+    if (field === 'price' && !(a > 0)) return { err: 'Price must be above 0.' };
+    if (op !== 'between') return { cond: { subject: isT ? '' : subject, field, op, value: a } };
+    const b = conv(r2);
+    if (b == null) return { err: isT ? 'Second time as HH:MM.' : 'Enter the second number.' };
+    if (key(a) >= key(b)) return { err: 'First value must be below the second.' };
+    return { cond: { subject: isT ? '' : subject, field, op, values: [a, b] } };
+  }
+
+  function _xwCondCheck(row, show) {
+    const r = _xwCondRead(row);
+    const bad = !!r.err && show;
+    row.classList.toggle('xw-c-bad', bad);
+    row.querySelector('.xw-c-err').textContent = bad ? r.err : '';
+    return r;
+  }
+
+  // All rows of an editor → {conds} or {err} (first bad row flagged inline).
+  function _xwCondCollect(px) {
+    const rows = [...document.querySelectorAll(`#${px}Conds [data-xw-cond]`)];
+    const conds = [];
+    for (const row of rows) {
+      const r = _xwCondCheck(row, true);
+      if (r.err) return { err: `Condition ${rows.indexOf(row) + 1}: ${r.err}` };
+      conds.push(r.cond);
+    }
+    return { conds };
+  }
+
+  function _xwCondReset(px) {
+    const box = document.getElementById(px + 'Conds');
+    if (box) box.innerHTML = '';
+    _xwCondSyncAdd(px);
+  }
+
+  function _xwCondSyncAdd(px) {
+    const n = document.querySelectorAll(`#${px}Conds [data-xw-cond]`).length;
+    const b = document.querySelector(`[data-xw-addc="${px}"]`);
+    if (b) { b.hidden = n >= XW_COND_MAX; b.textContent = n ? '+ Add condition (AND)' : '+ Add condition'; }
+  }
+
+  // Delegated handlers on the form / popover root.
+  function _xwCondBind(root, px) {
+    root.addEventListener('click', e => {
+      if (e.target.closest(`[data-xw-addc="${px}"]`)) {
+        const box = root.querySelector('#' + px + 'Conds');
+        if (!box || box.querySelectorAll('[data-xw-cond]').length >= XW_COND_MAX) return;
+        _xwCondSubjects();
+        box.insertAdjacentHTML('beforeend', _xwCondRowHtml());
+        const row = box.lastElementChild;
+        _xwCondSync(row);
+        _xwCondSyncAdd(px);
+        if (root.classList.contains('xw-pop')) {            // keep the popover on screen
+          const r = root.getBoundingClientRect();
+          if (r.bottom > window.innerHeight - 8) root.style.top = Math.max(8, window.innerHeight - 8 - r.height) + 'px';
+        }
+        row.querySelector('.xw-c-subj').focus();
+        return;
+      }
+      const del = e.target.closest('[data-xw-cdel]');
+      if (del && root.contains(del)) { del.closest('[data-xw-cond]')?.remove(); _xwCondSyncAdd(px); }
+    });
+    const onEdit = e => {
+      const row = e.target.closest('[data-xw-cond]');
+      if (!row) return;
+      if (e.target.classList.contains('xw-c-subj')) e.target.value = e.target.value.toUpperCase();
+      _xwCondSync(row);
+      // flag only once the member has typed a value (or the field needs none)
+      const typed = row.querySelector('.xw-c-v1').value !== '' || row.querySelector('.xw-c-v1').hidden;
+      _xwCondCheck(row, typed);
+    };
+    root.addEventListener('input', onEdit);
+    root.addEventListener('change', onEdit);
+  }
+
   // Popover for one target — a ladder level (levelId) or a chart price (price).
   // anchor: a DOMRect-like {left, right, top, bottom}.
   function _xwOpenPopAt({ ticker, levelId, price, defDir, anchor }) {
@@ -10868,15 +11112,18 @@
       (mine.length ? '<div class="xw-pop-mine">' + mine.map(w =>
         `<div class="xw-pop-m"><span>${_xwArrow(w.direction)} ` +
         `${w.rule === 'close_10m' ? '10m close' : 'live'} · ${w.repeat}${w.expires_at ? '' : ' · GTC'}</span>` +
-        `<button type="button" class="xw-del" data-xw-popdel="${w.id}" title="Delete">✕</button></div>`).join('') + '</div>' : '') +
+        `<button type="button" class="xw-del" data-xw-popdel="${w.id}" title="Delete">✕</button></div>` +
+        (w.conditions && w.conditions.length ? `<div class="xw-w-cond">${_esc(_xwCondLine(w.conditions))}</div>` : '')).join('') + '</div>' : '') +
       '<div class="xw-pop-r"><span class="xw-pop-l">Crosses</span><span class="xw-seg">' +
         _xwDirSeg(defDir, band) + '</span></div>' +
+      _xwCondEditorHtml('xwp') +
       _xwOptsHtml('xwp') +
       '<div class="xw-pop-err" id="xwErr" hidden></div>' +
       '<div class="xw-pop-act"><span class="xw-sub">Alert only — no order</span>' +
         '<button type="button" class="xw-btn" data-xw-cancel>Cancel</button>' +
         '<button type="button" class="xw-btn xw-btn-pri" data-xw-create>Create</button></div>';
     document.body.appendChild(pop);
+    _xwCondBind(pop, 'xwp');
     const pw = pop.offsetWidth, ph = pop.offsetHeight;
     pop.style.left = Math.max(8, Math.min(window.innerWidth - pw - 8, anchor.right - pw)) + 'px';
     pop.style.top  = (anchor.bottom + ph + 8 < window.innerHeight ? anchor.bottom + 4
@@ -10898,10 +11145,13 @@
       }
       const c = e.target.closest('[data-xw-create]');
       if (!c) return;
+      const cc = _xwCondCollect('xwp');
+      if (cc.err) { _xwPopErr(cc.err); return; }
       c.disabled = true;
       const dir = pop.querySelector('[data-xw-dir].active')?.dataset.xwDir || defDir;
       try {
         await apiPost('/api/watches', { ticker, direction: dir, ..._xwReadOpts('xwp'),
+                                        ...(cc.conds.length ? { conditions: cc.conds } : {}),
                                         ...(levelId ? { level_id: levelId } : { price }) });
         _xwClosePop();
         xwLoadWatches();
@@ -10950,6 +11200,7 @@
         `<select id="xwfLevel">${lvOpts}</select></div>` +
       '<div class="xw-pop-r"><span class="xw-pop-l">Crosses</span><span class="xw-seg" id="xwfDir">' +
         _xwDirSeg('above', false) + '</span></div>' +
+      _xwCondEditorHtml('xwf') +
       _xwOptsHtml('xwf') +
       '<div class="xw-pop-err" id="xwfErr" hidden></div>' +
       '<div class="xw-pop-act"><span class="xw-sub">Monitored tickers only · alert only</span>' +
@@ -11043,12 +11294,16 @@
     } else {
       body.level_id = document.getElementById('xwfLevel').value;
     }
+    const cc = _xwCondCollect('xwf');
+    if (cc.err) { _xwfErr(cc.err); return; }
+    if (cc.conds.length) body.conditions = cc.conds;
     const btn = document.getElementById('xwfCreate');
     btn.disabled = true;
     try {
       await apiPost('/api/watches', body);
       document.getElementById('xwfPrice').value = '';
       document.getElementById('xwfNote').value = '';
+      _xwCondReset('xwf');
       xwfDirTouched = false;
       xwLoadWatches();
     } catch (err) {
@@ -11071,6 +11326,7 @@
       }
       if (e.target.closest('#xwfCreate')) _xwfCreate();
     });
+    _xwCondBind(root, 'xwf');
     root.querySelector('#xwfTicker').addEventListener('input', e => {
       e.target.value = e.target.value.toUpperCase();
       xwfDirTouched = false;
@@ -11119,6 +11375,8 @@
     t.className = 'xw-toast';
     t.innerHTML = `<div class="xw-toast-h">🔔 ${_esc(ev.ticker)} <span class="xw-dir ${up ? 'up' : 'dn'}">${up ? '▲ crossed above' : '▼ crossed below'}</span></div>` +
       `<div>${_esc(ev.label || '')} · level ${_lvF2(ev.level_value)} · px ${_lvF2(ev.price)}</div>` +
+      (ev.held_ts ? `<div class="xw-w-held">⏸ ${_esc(_xwHoldNote(ev.held_ts, ev.ts))}</div>` : '') +
+      (ev.conditions && ev.conditions.length ? `<div class="xw-w-cond">${_xwCondResults(ev.conditions)}</div>` : '') +
       `<div class="xw-sub">${_xwFmtTime(ev.ts)} ET · ${ev.rule === 'close_10m' ? '10m close' : 'live'}${ev.note ? ' · ' + _esc(ev.note) : ''}</div>`;
     t.title = 'Open watches';
     t.addEventListener('click', () => { t.remove(); xwOpenPanel('watches'); });
