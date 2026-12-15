@@ -547,9 +547,22 @@
     return { frac: dtr / a, dtr, atr: a, trHigh, trLow };
   }
 
+  // ATR zones' anchor: today's regular-session open (the 09:30 bar's open, /api/levels
+  // day_open — fixed once set) from the bell; the prior close before it. Bands = anchor ±
+  // 0.75 / 1 × ATR14 (the fixed daily ATR). null without an ATR or an anchor.
+  function atrZoneAnchor(src) {
+    if (!src) return null;
+    const a = _n(src.atr), op = _n(src.day_open), pc = _n(src.prior_close);
+    if (!(a > 0)) return null;
+    const anchor = op != null ? op : pc;
+    if (anchor == null) return null;
+    return { basis: op != null ? 'open' : 'close', anchor, atr: a,
+             u1: anchor + a, u075: anchor + 0.75 * a, l075: anchor - 0.75 * a, l1: anchor - a };
+  }
+
   const api = {
     livePriceOf, tapeInput,
-    atrUsedTR,
+    atrUsedTR, atrZoneAnchor,
     C, roundLevels, mergeLevels, allLevels, nearestAboveBelow, nearThreshold, nearLevel, tagText,
     updateTag, outlineCandidates, vixBand, changeOver, divergence, slope, cloudState, fmtLevel,
     init, setData, onTick, renderAll, select, onSelect: null,

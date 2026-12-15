@@ -92,7 +92,7 @@
     if (pc != null && hi != null && lo != null) { hi = Math.max(hi, pc); lo = Math.min(lo, pc); }
     else { hi = g('tr_high'); lo = g('tr_low'); }
     const a = g('atr');
-    let s = "ATR used: today's true range ÷ daily ATR14 (prior sessions) — independent of the close-anchored " +
+    let s = "ATR used: today's true range ÷ daily ATR14 (prior sessions) — independent of the open-anchored " +
             'ATR zones. True range = max(session high, prior close) − min(session low, prior close), so an opening gap counts. ';
     if (hi != null && lo != null && a != null) {
       s += 'DTR ' + hi.toFixed(2) + ' − ' + lo.toFixed(2) + ' = ' + (hi - lo).toFixed(2) + ' ÷ ATR ' + a.toFixed(2) +

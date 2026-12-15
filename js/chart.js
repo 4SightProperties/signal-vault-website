@@ -565,7 +565,7 @@
       this.halos = [];        // {price, r, fill} faint band around each GEX line
       this.vwapTag = null;    // VWAP name tag (set by _renderVwap; joins the tag de-overlap)
       this.watermark = null;  // {text, sub} faint ticker in the pane background
-      this.atr = null;        // {u1, u075, l075, l1, stale} | null
+      this.atr = null;        // {u1, u075, l075, l1, anchor, atr, basis: 'open'|'close', stale} | null
       this.session = null;    // {from, to, open} today's regular-session bar times | null
       this.pxFn = null;       // () => live price, for the edge tags' distance %
       this.legendBox = null;  // {right, bottom} of the top-left legend (tags stay below it)
@@ -586,8 +586,9 @@
     _atrBands() {
       const a = this.atr;
       if (!a) return [];
-      return [[Infinity, a.u1, 'hot', 'beyond +1 ATR'], [a.u1, a.u075, 'warn', '0.75–1 ATR from close'],
-              [a.l075, a.l1, 'warn', '0.75–1 ATR from close'], [a.l1, -Infinity, 'hot', 'beyond −1 ATR']];
+      const inBand = `0.75–1 ATR from ${a.basis === 'open' ? 'open' : 'close'}`;
+      return [[Infinity, a.u1, 'hot', 'beyond +1 ATR'], [a.u1, a.u075, 'warn', inBand],
+              [a.l075, a.l1, 'warn', inBand], [a.l1, -Infinity, 'hot', 'beyond −1 ATR']];
     }
     // Hover text for the ATR band (shading or right-edge strip) under pane y, or ''.
     atrHover(y, x, W) {
@@ -598,10 +599,10 @@
       // the shading only spans today's session; the strip is always there
       if (x < W - STYLE.atrZones.stripW - 6 && !this._inSessionX(x, W)) return '';
       const st = a.stale ? ' (stale)' : '';
-      // the levels are prior close ± k·ATR, so the close and ATR are their midpoint / half-span
-      const pc = (a.u1 + a.l1) / 2, atr = (a.u1 - a.l1) / 2;
-      if (p >= a.u1 || p <= a.l1) return `Prior close ${f(pc)} ± beyond 1 ATR (${f(atr)})${st}`;
-      if (p >= a.u075 || p <= a.l075) return `Prior close ${f(pc)} ± 0.75–1 ATR (${f(atr)})${st}`;
+      // anchor = today's open from the bell, the prior close before it (HeaderCells.atrZoneAnchor)
+      const who = a.basis === 'open' ? 'Open' : 'Prior close';
+      if (p >= a.u1 || p <= a.l1) return `${who} ${f(a.anchor)} ± beyond 1 ATR (${f(a.atr)})${st}`;
+      if (p >= a.u075 || p <= a.l075) return `${who} ${f(a.anchor)} ± 0.75–1 ATR (${f(a.atr)})${st}`;
       return '';
     }
     _inSessionX(x, W) {
@@ -1626,15 +1627,23 @@
     return { from: today[0].t, to: today[today.length - 1].t, open: _inSession(now) };
   }
 
-  // ±0.75 / ±1 ATR prices from /api/levels (null if any is missing).
+  // ATR zone bands (shading + right-edge strip): today's open ± 0.75 / 1 ATR14 from the bell,
+  // the prior close before it (HeaderCells.atrZoneAnchor on /api/levels atr / day_open /
+  // prior_close). The prior-close ±ATR level ids (crossings, watches, Saty) are unchanged;
+  // they're the fallback when the payload lacks those fields. null if nothing usable.
   function _atrFromLevels() {
     if (!levelsData || levelsData.ticker !== ticker || !Array.isArray(levelsData.levels)) return null;
     const by = {};
     for (const l of levelsData.levels) if (l && typeof l === 'object') by[l.id] = l;
     const ids = ['atr_upper_1', 'zone_upper_075', 'zone_lower_075', 'atr_lower_1'];
+    const stale = ids.some(id => by[id] && !!by[id].stale);
+    const HC = window.HeaderCells;
+    const z = HC && HC.atrZoneAnchor ? HC.atrZoneAnchor(levelsData) : null;
+    if (z) return { u1: z.u1, u075: z.u075, l075: z.l075, l1: z.l1, anchor: z.anchor, atr: z.atr,
+                    basis: z.basis, stale };
     const [u1, u075, l075, l1] = ids.map(id => (by[id] ? _num(by[id].price) : null));
     if ([u1, u075, l075, l1].some(v => v == null)) return null;
-    return { u1, u075, l075, l1, stale: ids.some(id => !!by[id].stale) };
+    return { u1, u075, l075, l1, anchor: (u1 + l1) / 2, atr: (u1 - l1) / 2, basis: 'close', stale };
   }
 
   // ── level lines ──────────────────────────────────────────────────────────────
@@ -1963,7 +1972,7 @@
     const pct = u.frac * 100;
     const cls = pct >= 100 ? 'cc-dr-hot' : pct >= 75 ? 'cc-dr-warn' : '';
     const text = `DTR ${Math.round(pct)}% of ATR`;
-    const tip = "Today's true range ÷ daily ATR14 — independent of the close-anchored zones.\n" +
+    const tip = "Today's true range ÷ daily ATR14 — independent of the open-anchored ATR zones.\n" +
       `DTR ${u.dtr.toFixed(2)} / ATR ${u.atr.toFixed(2)} = ${Math.round(pct)}% · ` +
       'DTR = max(session high, prior close) − min(session low, prior close), so a gap counts';
     return `<span class="cc-dr ${cls}" title="${_esc(tip)}">` +
