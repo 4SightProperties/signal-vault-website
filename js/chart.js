@@ -189,7 +189,6 @@
             ghostBg: 'rgba(11,14,20,0.55)', ghostAlpha: 0.85,
             pillFont: '700 10px system-ui, -apple-system, Segoe UI, sans-serif',
             maxNames: 3,                        // merged label: first 3 names, then "…" (hover has all)
-            dot: 6, dotGap: 3,                  // merged: one dot per contained level, in its colour
             nearOutline: 'rgba(241,245,249,0.70)' },   // near-price tag: full opacity + this 1px outline
   };
   // Cluster representative when levels merge: the line sits at that level's exact price.
@@ -695,12 +694,10 @@
           const text = tag.band ? tag.text : `${tag.text}  ${tag.priceText || tag.price.toFixed(2)}`;
           ctx.font = tag.pill ? T.pillFont : T.font;
           const padX = tag.pill ? T.padX + 2 : T.padX;
-          const dots = Array.isArray(tag.dots) && tag.dots.length ? tag.dots : null;
-          const dotsW = dots ? dots.length * (T.dot + T.dotGap) + 1 : 0;
           const near = !!tag.near;
           items.push({ y, text, color: tag.color, pill: !!tag.pill, hollow: !!tag.hollow, ghost: !!tag.ghost && !near,
-                       alpha: near ? 1 : tag.alpha == null ? 1 : tag.alpha, near, dots, dotsW,
-                       hover: tag.hover || '', padX, w: ctx.measureText(text).width + padX * 2 + dotsW });
+                       alpha: near ? 1 : tag.alpha == null ? 1 : tag.alpha, near,
+                       hover: tag.hover || '', padX, w: ctx.measureText(text).width + padX * 2 });
         }
         items.sort((a, b) => a.y - b.y);
         // de-overlap inside the pane: top-down push (each tag at least one step below the
@@ -754,24 +751,10 @@
             ctx.strokeStyle = T.nearOutline;
             box(x - 1.5, top - 1.5, it.w + 3, T.height + 3, r + 1.5); ctx.stroke();
           }
-          if (it.dots) {                                 // merged: one dot per contained level
-            const cy = top + T.height / 2;
-            ctx.globalAlpha = it.alpha;
-            if (it.pill && !it.hollow) {                 // filled pill: dots sit in a dark well so a
-              ctx.fillStyle = T.bg;                      // dot in the pill's own colour still reads
-              box(x + it.padX - 3, top + 2.5, it.dotsW + 2, T.height - 5, (T.height - 5) / 2); ctx.fill();
-            }
-            let cx = x + it.padX + T.dot / 2;
-            for (const dc of it.dots) {
-              ctx.beginPath(); ctx.arc(cx, cy, T.dot / 2, 0, Math.PI * 2);
-              ctx.fillStyle = dc; ctx.fill();
-              cx += T.dot + T.dotGap;
-            }
-          }
           ctx.globalAlpha = (it.ghost ? T.ghostAlpha : 1) * it.alpha;
           ctx.font = it.pill ? T.pillFont : T.font;
           ctx.fillStyle = it.pill && !it.hollow ? STYLE.gex.axisText : it.color;
-          ctx.fillText(it.text, x + it.padX + it.dotsW, top + T.height / 2 + 0.5);
+          ctx.fillText(it.text, x + it.padX, top + T.height / 2 + 0.5);
           ctx.globalAlpha = 1;
           hits.push({ y: it.y, yy: it.yy, h: T.height, x, w: it.w, text: it.text, hover: it.hover, near: it.near });
         }
@@ -1475,11 +1458,6 @@
     const max = STYLE.tags.maxNames;
     return [u.length > max ? u.slice(0, max).join(' · ') + ' …' : u.join(' · '), u];
   }
-  function _lineColor(p) {
-    if (p.stale) return STYLE.levels.stale;
-    if (p.kind === 'round') return p.heavy ? STYLE.levels.roundHeavy : STYLE.levels.round;
-    return STYLE.levels[p.kind] || STYLE.levels.pd;
-  }
   function _shortName(p) {
     if (p.kind === 'round') return 'Rnd';
     return SHORT_LABELS[p.id] || p.label.slice(0, 10);
@@ -1584,8 +1562,7 @@
       if (isLbl && bg) {
         const [text] = _joinNames(c.items.map(_shortName));
         const hover = c.items.map(p => `${p.label || _shortName(p)}  ${p.price.toFixed(2)}${p.stale ? ' (stale)' : ''}`).join('\n');
-        const dots = c.items.length > 1 ? c.items.slice(0, STYLE.tags.maxNames).map(_lineColor) : null;
-        bg.tags.push({ price: c.price, text, color, hover, dots, near });      // stale → faded colour
+        bg.tags.push({ price: c.price, text, color, hover, near });   // merged: top-ranked level's colour      // stale → faded colour
       }
     }
   }
@@ -1616,13 +1593,12 @@
       if (!showLabels) continue;
       const merged = c.items.length > 1;
       const [text] = _joinNames(c.items.map(p => merged ? GEX_DEFS[p.id].short : GEX_DEFS[p.id].name));
-      const dots = merged ? c.items.slice(0, STYLE.tags.maxNames).map(p => G[GEX_DEFS[p.id].color]) : null;
       const age = c.rep.age;
       const hover = c.items.map(p => `${GEX_DEFS[p.id].full}  ${p.price.toFixed(2)}`).join('\n') +
         `\nGEX as of ${age != null ? _fmtAge(age) + ' ago' : 'unknown'}${stale ? ' — stale (older than 20 min)' : ''}` +
         '\nDealer positioning, not a signal';
       bg.tags.push({ price: c.price, text, priceText: _fmtLv(c.price), pill: true, hollow: stale, color,
-                     alpha: stale && !near ? 0.65 : 1, hover, dots, near });
+                     alpha: stale && !near ? 0.65 : 1, hover, near });
     }
   }
 
