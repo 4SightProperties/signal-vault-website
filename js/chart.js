@@ -61,7 +61,7 @@
   // right of the latest candle so it sits clear of the right-edge tags. User zoom / pan after
   // that is kept until the next ticker / tf change.
   const VIEW_BARS      = { '10m': 80, '1h': 60, '1d': 120 };
-  const RIGHT_GAP      = 6;
+  const RIGHT_GAP      = 10;
   const LS_KEY         = 'sv.chart.overlays.v1';
   // (the old `levels` master switch is gone — the Levels popover owns level visibility;
   //  a saved `levels:false` from before is ignored so nobody is stuck with no levels)
@@ -78,8 +78,10 @@
   // A level belongs to the first group that matches its id (ids) or kind.
   const LEVEL_GROUPS = [
     { key: 'saty',   label: 'Saty triggers',                  ids: ['saty_call', 'saty_put'] },
-    { key: 'atr1',   label: '±1 ATR',                         ids: ['atr_upper_1', 'atr_lower_1'] },
-    { key: 'atr075', label: '±0.75 ATR',                      ids: ['zone_upper_075', 'zone_lower_075'] },
+    // ±0.75 / ±1 ATR: no lines or tags on the main chart — the ATR-zone shading + strip carry them
+    // (Layers ▸ ATR zones). Kept as groups (no popover row) so the ids still resolve.
+    { key: 'atr1',   label: '±1 ATR',    ids: ['atr_upper_1', 'atr_lower_1'],       atrZone: true },
+    { key: 'atr075', label: '±0.75 ATR', ids: ['zone_upper_075', 'zone_lower_075'], atrZone: true },
     { key: 'pd',     label: 'Prior day H/L',                  kind: 'pd' },
     { key: 'pdc',    label: 'Prior close',                    kind: 'pdc',
       title: 'Official close of the last completed session (Polygon daily bar); the Saty / ATR levels are offsets from it' },
@@ -108,6 +110,9 @@
           z_h34_50: true, z_d5_12: true, z_d20_21: false, z_d34_50: false, z_d50_55: false },
     labels: 'near4',
   };
+  // Label mode by layout until the user picks one in the Levels popover (then it holds everywhere):
+  // normal cockpit → nearest 4; full chart modes (F / Shift+F) and the pop-out → all.
+  const LABELS_AUTO = { normal: 'near4', full: 'all' };
   // Layers popover rows (keys are DEFAULT_OVERLAYS keys); swatches come from STYLE.
   const LAYER_DEFS = [
     { key: 'c5_12',  label: '5/12 cloud',            sw: () => STYLE.clouds['5_12'].sw },
@@ -189,7 +194,8 @@
     // Saty ATR zones (prior close ± 0.75 / 1 ATR, fixed for the day): strip always, faint
     // background only across today's regular session.
     atrZones: { warn: 'rgba(245,165,36,0.85)', hot: 'rgba(239,68,68,0.85)',
-                warnBg: 'rgba(245,165,36,0.045)', hotBg: 'rgba(239,68,68,0.045)',
+                warnBg: 'rgba(245,165,36,0.075)', hotBg: 'rgba(239,68,68,0.07)',
+                label: { warn: 'rgba(245,165,36,0.30)', font: '600 11px system-ui, -apple-system, Segoe UI, sans-serif' },
                 stripW: 3, staleAlpha: 0.4 },
     // Right-edge level tags: small boxed labels — rounded, tinted fill, 1px border in the
     // level colour, fixed padding on every side.
@@ -202,6 +208,7 @@
             edgeAlpha: 0.8 },                           // off-range edge tag (▲ / ▼ pinned to the pane edge)
   };
   // Cluster representative when levels merge: the line sits at that level's exact price.
+  const ATR_LEVEL_IDS = ['atr_upper_1', 'zone_upper_075', 'zone_lower_075', 'atr_lower_1'];   // shading only
   const KIND_PRIORITY = ['saty', 'vwap', 'pd', 'pdc', 'pm', 'ah', 'round'];
   const LINE_KINDS    = ['saty', 'pd', 'pdc', 'ah', 'pm', 'round'];   // structural price lines (VWAP is a curve; GEX own pass)
   // GEX ids → pill name + STYLE.gex colour key, in merge-priority order.
@@ -336,7 +343,7 @@
   }
 
   function _loadLv() {
-    const out = { on: { ...DEFAULT_LV.on }, labels: DEFAULT_LV.labels, satyOffDefault: true };
+    const out = { on: { ...DEFAULT_LV.on }, labels: DEFAULT_LV.labels, labelsExplicit: false, satyOffDefault: true };
     try {
       const o = JSON.parse(localStorage.getItem(LV_LS) || 'null');
       if (o && typeof o === 'object') {
@@ -345,6 +352,8 @@
         }
         if (o.labels in LABEL_MODES) out.labels = o.labels;
         else if (o.labels === 'near6') out.labels = 'near4';          // pre-2026-12-14 pref
+        // labels saved before 2026-12-15 were the default being persisted, not a choice
+        out.labelsExplicit = !!o.labelsExplicit && o.labels in LABEL_MODES;
         // Saty triggers default flipped to OFF (2026-12-15). A pref saved before that holds the
         // old default (on), not a choice: reset it once. A later explicit toggle is kept.
         if (!o.satyOffDefault) out.on.saty = false;
@@ -357,6 +366,14 @@
   function _saveLv() {
     try { localStorage.setItem(LV_LS, JSON.stringify(lvPrefs)); }
     catch (e) { console.warn(TAG, 'level prefs not saved:', e.message || e); }
+  }
+  // Full chart (dashboard.js sets body.cc-full / cc-full-rail) or the pop-out window.
+  function _isFullLayout() {
+    const b = document.body;
+    return !!(b && (b.classList.contains('cc-full') || b.classList.contains('cc-full-rail'))) || !_el('chartFullBtn');
+  }
+  function _labelMode() {
+    return lvPrefs.labelsExplicit ? lvPrefs.labels : LABELS_AUTO[_isFullLayout() ? 'full' : 'normal'];
   }
   function _lvGroup(l) {
     for (const g of LEVEL_GROUPS) {
@@ -551,6 +568,7 @@
       this.atr = null;        // {u1, u075, l075, l1, stale} | null
       this.session = null;    // {from, to, open} today's regular-session bar times | null
       this.pxFn = null;       // () => live price, for the edge tags' distance %
+      this.legendBox = null;  // {right, bottom} of the top-left legend (tags stay below it)
     }
     attached(p) { this._p = p; }
     detached() { this._p = null; }
@@ -568,7 +586,30 @@
     _atrBands() {
       const a = this.atr;
       if (!a) return [];
-      return [[Infinity, a.u1, 'hot'], [a.u1, a.u075, 'warn'], [a.l075, a.l1, 'warn'], [a.l1, -Infinity, 'hot']];
+      return [[Infinity, a.u1, 'hot', 'beyond +1 ATR'], [a.u1, a.u075, 'warn', '+0.75–1 ATR'],
+              [a.l075, a.l1, 'warn', '−0.75–1 ATR'], [a.l1, -Infinity, 'hot', 'beyond −1 ATR']];
+    }
+    // Hover text for the ATR band (shading or right-edge strip) under pane y, or ''.
+    atrHover(y, x, W) {
+      if (!this._p || !this.atr) return '';
+      const s = this._p.series, p = s.coordinateToPrice(y);
+      if (p == null) return '';
+      const a = this.atr, f = v => v.toFixed(2);
+      // the shading only spans today's session; the strip is always there
+      if (x < W - STYLE.atrZones.stripW - 6 && !this._inSessionX(x, W)) return '';
+      const st = a.stale ? ' (stale)' : '';
+      if (p >= a.u1) return `Beyond +1 ATR: above ${f(a.u1)}${st}`;
+      if (p >= a.u075) return `+0.75–1 ATR: ${f(a.u075)} – ${f(a.u1)}${st}`;
+      if (p <= a.l1) return `Beyond −1 ATR: below ${f(a.l1)}${st}`;
+      if (p <= a.l075) return `−0.75–1 ATR: ${f(a.l1)} – ${f(a.l075)}${st}`;
+      return '';
+    }
+    _inSessionX(x, W) {
+      if (!this.session || !this._p) return false;
+      const ts = this._p.chart.timeScale(), half = (ts.options().barSpacing || 6) / 2;
+      const x0 = ts.timeToCoordinate(this.session.from), xl = ts.timeToCoordinate(this.session.to);
+      if (x0 == null || xl == null) return false;
+      return x >= x0 - half && x <= (this.session.open ? W : xl + half);
     }
     _bandY(s, hi, lo, H) {
       const yh = hi === Infinity ? -1 : s.priceToCoordinate(hi);
@@ -612,11 +653,19 @@
             const left = Math.max(0, x0 - half);
             const right = this.session.open ? W : Math.min(W, xl + half);   // live session runs to the edge
             ctx.globalAlpha = this.atr.stale ? Z.staleAlpha : 1;
-            for (const [hi, lo, k] of this._atrBands()) {
+            for (const [hi, lo, k, name] of this._atrBands()) {
               const yy = this._bandY(s, hi, lo, H);
               if (!yy || right <= left) continue;
               ctx.fillStyle = k === 'hot' ? Z.hotBg : Z.warnBg;
               ctx.fillRect(left, yy[0], right - left, yy[1] - yy[0]);
+              // faint in-band name (watermark style), only where the band is tall enough to hold it
+              if (k === 'warn' && yy[1] - yy[0] >= 14 && right - left >= 90) {
+                ctx.save();
+                ctx.fillStyle = Z.label.warn; ctx.font = Z.label.font;
+                ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+                ctx.fillText(name, (left + right) / 2, (yy[0] + yy[1]) / 2);
+                ctx.restore();
+              }
             }
             ctx.globalAlpha = 1;
           }
@@ -730,7 +779,7 @@
           ctx.font = tag.pill ? T.pillFont : T.font;
           const padX = tag.pill ? T.padX + 2 : T.padX;
           const near = !!tag.near && !edge;
-          items.push({ y: edge < 0 ? T.height / 2 : edge > 0 ? H - T.height / 2 : y, sortY: y, edge,
+          items.push({ y: edge < 0 ? -1 : edge > 0 ? H - T.height / 2 : y, sortY: y, edge,
                        text, color: tag.color, pill: !!tag.pill, hollow: !!tag.hollow, ghost: !!tag.ghost && !near,
                        alpha: near ? 1 : (tag.alpha == null ? 1 : tag.alpha) * (edge ? T.edgeAlpha : 1), near,
                        hover: tag.hover || '', padX, w: ctx.measureText(text).width + padX * 2 });
@@ -738,7 +787,10 @@
         // true price order (an edge tag keeps its place: farther-off ones sit nearer the edge)
         items.sort((a, b) => a.sortY - b.sortY);
         // a short pane can't hold every tag: edge tags go first, farthest off-range first
-        const cap = Math.max(1, Math.floor((H + T.gap) / (T.height + T.gap)));
+        // never under the top-left legend: when it reaches into the tag column, tags start below it
+        const lg = this.legendBox, tagL = mediaSize.width - T.rightInset - Math.max(0, ...items.map(it => it.w));
+        const topY = lg && lg.right > tagL - 4 ? lg.bottom + 3 : 0;
+        const cap = Math.max(1, Math.floor((H - topY + T.gap) / (T.height + T.gap)));
         while (items.length > cap) {
           const first = items[0], last = items[items.length - 1];
           const cand = [first.edge ? 0 : -1, last.edge ? items.length - 1 : -1].filter(i => i >= 0);
@@ -750,7 +802,7 @@
         // previous, never above the pane), then bottom-up pull (never below the pane). The
         // tag moves; its leader line goes back to the level's true price.
         const step = T.height + T.gap;
-        const top0 = T.height / 2, bot0 = H - T.height / 2;
+        const top0 = topY + T.height / 2, bot0 = H - T.height / 2;
         for (let i = 0; i < items.length; i++) {
           const prev = i ? items[i - 1].yy + step : top0;
           items[i].yy = Math.max(items[i].y, prev);
@@ -872,6 +924,16 @@
     host.addEventListener('mousemove', _safe(_onTagHover, 'tag hover'));
     host.addEventListener('mouseleave', () => { if (host.title) host.title = ''; });
     chart.subscribeCrosshairMove(_safe(_onCrosshair, 'crosshair legend'));
+    // Normal ↔ full chart: label density and zone names follow the layout.
+    let wasFull = _isFullLayout();
+    new MutationObserver(_safe(() => {
+      const f = _isFullLayout();
+      if (f === wasFull) return;
+      wasFull = f;
+      _drawLevels();
+      _renderLevelsPop();
+      if (bg) bg.requestUpdate();
+    }, 'layout labels')).observe(document.body, { attributes: true, attributeFilter: ['class'] });
     return true;
   }
 
@@ -881,7 +943,11 @@
     if (!host || !bg) return;
     const r = host.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
     const hit = bg.lastTags.find(t => x >= t.x && x <= t.x + t.w && Math.abs(y - t.yy) <= t.h / 2);
-    const tip = hit ? (hit.hover || hit.text) : '';
+    let tip = hit ? (hit.hover || hit.text) : '';
+    if (!hit && chart) {                                  // ATR zone shading / strip → its price range
+      const ps = chart.paneSize ? chart.paneSize(0) : null;
+      if (ps && x >= 0 && x <= ps.width && y >= 0 && y <= ps.height) tip = bg.atrHover(y, x, ps.width);
+    }
     if (host.title !== tip) host.title = tip;
   }
 
@@ -1090,7 +1156,8 @@
     lowerLines = [];
     if (!vixLevels || !Array.isArray(vixLevels.levels)) return;
     for (const l of vixLevels.levels) {
-      if (!l || !VIX_LEVEL_IDS.includes(l.id) || _num(l.price) == null || !_lvVisible(l)) continue;
+      if (!l || !VIX_LEVEL_IDS.includes(l.id) || _num(l.price) == null) continue;
+      if (ATR_LEVEL_IDS.includes(l.id) ? !overlays.atrz : !_lvVisible(l)) continue;
       const color = l.stale ? STYLE.levels.stale : (STYLE.levels[l.kind] || STYLE.levels.pd);
       lowerLines.push(v.createPriceLine({
         price: _num(l.price), color, lineWidth: 1, lineStyle: 1, axisLabelVisible: false,
@@ -1470,7 +1537,17 @@
     legendEl.className = 'cc-legend';
     legendEl.setAttribute('aria-hidden', 'true');
     wrap.appendChild(legendEl);
+    if (window.ResizeObserver) new ResizeObserver(_safe(_syncLegendBox, 'legend box')).observe(legendEl);
     return legendEl;
+  }
+  // Legend footprint in pane coordinates → the tag stack starts below it where they would meet.
+  function _syncLegendBox() {
+    if (!bg) return;
+    const el = legendEl, prev = bg.legendBox;
+    const box = el && !el.hidden && el.offsetWidth ? { right: el.offsetLeft + el.offsetWidth, bottom: el.offsetTop + el.offsetHeight } : null;
+    if (JSON.stringify(box) === JSON.stringify(prev)) return;
+    bg.legendBox = box;
+    bg.requestUpdate();
   }
   function _onCrosshair(param) {
     const t = param && param.point && param.time != null ? param.time : null;
@@ -1501,7 +1578,7 @@
   function _renderLegend() {
     const el = _legendEl();
     if (!el) return;
-    if (!ticker || !lastAll.length) { el.hidden = true; el.innerHTML = ''; return; }
+    if (!ticker || !lastAll.length) { el.hidden = true; el.innerHTML = ''; _syncLegendBox(); return; }
     const L = _legendIndex();
     let i = legendHover != null ? L.idx.get(legendHover) : undefined;
     if (i == null) i = lastAll.length - 1;
@@ -1534,6 +1611,7 @@
     }
     el.innerHTML = parts.join('');
     el.hidden = false;
+    _syncLegendBox();
   }
 
   // Today's regular session on an intraday view: first/last bar time and whether it is
@@ -1620,7 +1698,7 @@
     if (thr == null || px == null) return '';
     const out = [];
     for (const l of levelsData.levels) {
-      if (!l || typeof l !== 'object' || !_lvVisible(l)) continue;
+      if (!l || typeof l !== 'object' || !_lvVisible(l) || ATR_LEVEL_IDS.includes(l.id)) continue;
       const p = _num(l.price), lo = _num(l.low), hi = _num(l.high);
       if (p != null ? _isNear(p, px, thr) : lo != null && hi != null && _isNearBand(Math.min(lo, hi), Math.max(lo, hi), px, thr)) out.push(l.id);
     }
@@ -1641,7 +1719,8 @@
     const thr = _nearThr();
     lastNearSig = _nearSignature();
     const levels = levelsData.levels.filter(l => l && typeof l === 'object' && _lvVisible(l));
-    const showLabels = lvPrefs.labels !== 'none';
+    const mode = _labelMode(), full = _isFullLayout();
+    const showLabels = mode !== 'none';
 
     if (bg) {
       bg.zones = levels.filter(l => l.kind === 'sr_zone' && _num(l.low) != null && _num(l.high) != null)
@@ -1655,7 +1734,7 @@
         const color = l.stale ? STYLE.htf.stale : STYLE.htf[g.ids[0]];
         const near = _isNearBand(Math.min(lo, hi), Math.max(lo, hi), px, thr);
         bg.htf.push({ low: Math.min(lo, hi), high: Math.max(lo, hi), color, near });
-        if (showLabels) {
+        if (showLabels && full) {                       // zone names: full chart only (bands always draw)
           const dir = l.bullish === true ? ' · bullish' : l.bullish === false ? ' · bearish' : '';
           bg.tags.push({ band: [Math.min(lo, hi), Math.max(lo, hi)], text: g.zone, color, ghost: true, near,
             hover: `${g.label}: ${_fmtLv(Math.min(lo, hi))} – ${_fmtLv(Math.max(lo, hi))}${dir}` +
@@ -1666,7 +1745,7 @@
     _drawGexLevels(levels, px, showLabels, thr);
 
     const pts = levels
-      .filter(l => LINE_KINDS.includes(l.kind) && _num(l.price) != null)
+      .filter(l => LINE_KINDS.includes(l.kind) && !ATR_LEVEL_IDS.includes(l.id) && _num(l.price) != null)
       .map(l => ({ price: _num(l.price), kind: l.kind, id: String(l.id || ''), label: String(l.label || ''), stale: !!l.stale,
                    heavy: !!l.heavy }))
       .sort((x, y) => x.price - y.price);
@@ -1677,8 +1756,8 @@
     const clusters = _clusters(pts, ref, rank);
     for (const c of clusters) c.stale = c.items.every(p => p.stale);
     const labeled = new Set();
-    if (lvPrefs.labels === 'all') clusters.forEach(c => labeled.add(c));
-    else if (lvPrefs.labels === 'near4' && px != null) {
+    if (mode === 'all') clusters.forEach(c => labeled.add(c));
+    else if (mode === 'near4' && px != null) {
       clusters.filter(c => c.price > px).sort((x, y) => x.price - y.price).slice(0, LABELED_EACH).forEach(c => labeled.add(c));
       clusters.filter(c => c.price <= px).sort((x, y) => y.price - x.price).slice(0, LABELED_EACH).forEach(c => labeled.add(c));
     }
@@ -2121,6 +2200,7 @@
     let h = '';
     for (const g of LEVEL_GROUPS) {
       if (g.key === 'gex' && !gexAllowed) continue;          // Pro: no GEX row at all
+      if (g.atrZone) continue;                               // ATR levels: Layers ▸ ATR zones
       if (g.sec) h += `<div class="cc-lv-sec">${_esc(g.sec)}</div>`;
       const auto = g.key === 'saty' && satyAuto && !lvPrefs.on.saty;
       const title = auto ? 'Shown because the selected signal is a Saty trigger cross; hidden again when focus moves on' : g.title;
@@ -2130,8 +2210,9 @@
     }
     h += '<div class="cc-lv-labels" role="group" aria-label="Level labels"><span>Labels</span>';
     for (const [k, lbl] of Object.entries(LABEL_MODES)) {
-      h += `<button type="button" class="cc-chip${lvPrefs.labels === k ? ' active' : ''}" data-lvlab="${k}" ` +
-        `aria-pressed="${lvPrefs.labels === k}">${_esc(lbl)}</button>`;
+      const on = _labelMode() === k;
+      h += `<button type="button" class="cc-chip${on ? ' active' : ''}" data-lvlab="${k}" ` +
+        `aria-pressed="${on}"${on && !lvPrefs.labelsExplicit ? ' title="Default for this layout (nearest 4 in the cockpit, all in full chart)"' : ''}>${_esc(lbl)}</button>`;
     }
     list.innerHTML = h + '</div>';
   }
@@ -2209,6 +2290,7 @@
       const b = e.target.closest('[data-lvlab]');
       if (!b || !(b.dataset.lvlab in LABEL_MODES)) return;
       lvPrefs.labels = b.dataset.lvlab;
+      lvPrefs.labelsExplicit = true;
       _saveLv();
       _applyLevelPrefs();
     }, 'level labels'));
