@@ -6624,3 +6624,33 @@ body.cc-full-rail .osp { display: block; padding: 0.45rem 0.5rem 0.5rem; border-
 .lv-k-pdc   { --lv-c: var(--lv-pdc); }
 .lv-k-ah    { --lv-c: var(--lv-ah); }
 .lv-k-round { --lv-c: var(--lv-round); }
+
+/* ── Broker bracket status (bracket_guard) ─────────────────────────────── */
+.pos-bracket-badge {
+  margin-left: auto;
+  font-size: 0.62rem;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 3px;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+.pos-bracket-badge.protected { color: #3fb950; border-color: rgba(63, 185, 80, 0.45); }
+.pos-bracket-badge.partial   { color: #d29922; border-color: rgba(210, 153, 34, 0.6); }
+.pos-bracket-badge.missing   { color: #fff; background: #da3633; }
+.pos-bracket-badge.unknown   { color: var(--text-muted); border-color: var(--border, #30363d); }
+
+.bracket-unprotected-banner {
+  position: sticky;
+  top: 0;
+  z-index: 9999;
+  background: #da3633;
+  color: #fff;
+  font-size: 0.78rem;
+  padding: 6px 12px;
+  line-height: 1.4;
+}
+.bracket-unprotected-banner .bub-title { font-weight: 800; letter-spacing: 0.04em; margin-right: 6px; }
+.bracket-unprotected-banner .bub-sep   { opacity: 0.6; margin: 0 4px; }
+
+.cockpit-no-broker-warn { color: #f85149; font-weight: 600; }

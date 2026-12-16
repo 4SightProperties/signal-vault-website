@@ -570,6 +570,9 @@
       else if (msg.type === 'header_tick') {
         if (window.HeaderCells) window.HeaderCells.onTick(msg);
       }
+      else if (msg.type === 'bracket_alerts') {
+        _renderBracketBanner(msg.data || []);
+      }
       // ping — no action needed (WS heartbeat only)
     };
 
@@ -591,6 +594,55 @@
   // ── Positions render ───────────────────────────────────────────────────────
   // Shows LIVE / STALE / PEAK P&L badges based on whether the backend is
   // streaming a current_price for the position.
+
+  // ── Broker bracket status (tradebot.core.bracket_guard via /api/positions + WS) ──
+  // PROTECTED (stop $X / target $Y) · PARTIAL (qty mismatch / missing leg) · MISSING.
+  function _bracketBadgeHtml(pos) {
+    const st = pos.bracket_status;
+    if (!st) return '';
+    const q = pos.bracket_qty || {};
+    let text, cls;
+    if (st === 'PROTECTED') {
+      text = pos.bracket_label || 'PROTECTED';
+      cls  = 'protected';
+    } else if (st === 'PARTIAL') {
+      text = `PARTIAL · stop ${q.stop ?? '?'}/${q.position ?? '?'}` +
+             (q.target != null ? ` · tgt ${q.target}/${q.position ?? '?'}` : '');
+      cls  = 'partial';
+    } else if (st === 'MISSING') {
+      text = 'MISSING — no broker stop';
+      cls  = 'missing';
+    } else {
+      text = 'bracket ?';
+      cls  = 'unknown';
+    }
+    const title = (pos.bracket_reason || (st === 'UNKNOWN'
+      ? 'Bracket reconciler has not checked this position yet (runs every 15s in market hours)'
+      : '')) + (pos.bracket_checked_at ? ` · checked ${fmtRelTime(pos.bracket_checked_at)}` : '');
+    return `<span class="pos-bracket-badge ${cls}" title="${_esc(title)}">${_esc(text)}</span>`;
+  }
+
+  // Red banner naming every unprotected broker position (tracked or not).
+  function _renderBracketBanner(gaps) {
+    let el = document.getElementById('bracketUnprotectedBanner');
+    const list = (gaps || []).filter(g => g && g.status !== 'PROTECTED');
+    if (!list.length) { if (el) el.remove(); return; }
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'bracketUnprotectedBanner';
+      el.className = 'bracket-unprotected-banner';
+      el.setAttribute('role', 'alert');
+      document.body.prepend(el);
+    }
+    const items = list.map(g => {
+      if (g.status === 'UNKNOWN') return `bracket status unknown: ${_esc(g.reason || '')}`;
+      const what = g.status === 'MISSING' ? 'no stop/target at broker'
+                 : `stop ${g.stop_qty}/${g.qty}` + (g.tp_qty ? ` · target ${g.tp_qty}/${g.qty}` : '');
+      return `<strong>${_esc(g.ticker || '')}</strong> ${_esc(g.option_symbol || '')} ×${_esc(String(g.qty))} — ` +
+             `${_esc(g.status)} (${_esc(what)})${g.tracked === false ? ' · not tracked by Signal Vault' : ''}`;
+    });
+    el.innerHTML = `<span class="bub-title">⚠ UNPROTECTED</span> ` + items.join(' <span class="bub-sep">|</span> ');
+  }
 
   function renderPositions(positions) {
     currentPositions = positions;
@@ -698,6 +750,7 @@
     ${(isElite || isAdmin) && pos.gex_state !== undefined ? `<span class="pos-gex-dot" title="${gexDotTitle}">${gexDot}</span>` : ''}
     <span class="pos-ticker">${pos.ticker || '?'}</span>
     <span class="pos-direction ${dir}">${dirLabel}</span>
+    ${_bracketBadgeHtml(pos)}
   </div>
   ${isClosingPending ? '<div class="pos-closing-pending-banner">Close pending — order placed, fill unconfirmed. GTC stop active.</div>' : ''}
   <div class="pos-contract">
@@ -3726,7 +3779,20 @@
 
     // Entry price mode buttons — reset to AUTO on each arm, persist within session
     cockpitEntryMode = 'auto';
-    cockpitExitLayer = 'default';
+    // Exit layer is STICKY across arms. It used to reset to 'default' on every arm
+    // (new strike/ticker), silently dropping a chosen OCO — the 2026-12-16 QQQ entry
+    // went out with no bracket that way. Last choice persists (localStorage).
+    cockpitExitLayer = (() => {
+      try {
+        const v = localStorage.getItem('sv_cockpit_exit_layer');
+        return ['default', 'tight_trail', 'cloud_break', 'oco_bracket'].includes(v) ? v : 'default';
+      } catch (_) { return 'default'; }
+    })();
+    {
+      const _sel = document.getElementById('cockpitExitLayerSelect');
+      if (_sel) _sel.value = cockpitExitLayer;
+      _updateBrokerBotCols(cockpitExitLayer);
+    }
     _tif             = 'day';
     _maxSlipPct      = ENTRY_MAX_SLIP_DEFAULT_PCT;
     document.getElementById('cockpitMaxSlipInput').addEventListener('input', e => {
@@ -3752,6 +3818,7 @@
     // Exit-layer select — update broker/bot readout; _updateBrokerBotCols handles OCO wiring
     document.getElementById('cockpitExitLayerSelect').addEventListener('change', e => {
       cockpitExitLayer = e.target.value;
+      try { localStorage.setItem('sv_cockpit_exit_layer', cockpitExitLayer); } catch (_) {}
       _updateBrokerBotCols(cockpitExitLayer);
     });
 
@@ -4273,6 +4340,10 @@
                  `Entry limit: <strong>${entryPriceHtml}</strong><br>` +
                  costHtml +
                  ocoBracketHtml +
+                 (['oco_bracket', 'tp_only', 'stop_only'].includes(effectiveExitLayer) ? '' :
+                   `<span class="cockpit-no-broker-warn">⚠ NO broker-side stop or target — ` +
+                   `exit strategy "${effectiveExitLayer}" is bot-managed only. ` +
+                   `Choose "OCO bracket" in 3. Exit Strategy for a resting bracket.</span><br>`) +
                  `<br>` +
                  `<span style="color:var(--text-muted);font-size:0.68rem">` +
                  `Gated by kill-switch. Order goes to your active env (verify sandbox before first live use).</span>`,
@@ -4343,9 +4414,8 @@
               entry_mode:       cockpitEntryMode,
             };
             if (allowRest) body.allow_rest = true;   // server accepts only with entry_mode your_price
-            if (effectiveExitLayer !== 'default') {
-              body.exit_layer = effectiveExitLayer;
-            }
+            // Always explicit — the server never has to infer "no bracket".
+            body.exit_layer = effectiveExitLayer;
             if (ocoTpPayload !== undefined) {
               body.tp_price = ocoTpPayload;
             }
@@ -4359,9 +4429,13 @@
                 ? `$${result.resolved_limit_price.toFixed(2)}`
                 : result.fill_price != null ? `$${result.fill_price.toFixed(2)}` : '';
               _clearOcoDirty();
+              const bp = result.broker_protection || {};
+              const bpOk = bp.status === 'PROTECTED';
               setStatus(
-                `Filled${priceStr ? ` @ ${priceStr}` : ''} · position_id ${result.position_id}`,
-                'ok',
+                `Filled${priceStr ? ` @ ${priceStr}` : ''} · position_id ${result.position_id} · ` +
+                (bpOk ? `✓ ${bp.label}` :
+                 `🚨 ${bp.status || 'UNVERIFIED'} — ${bp.reason || 'broker protection not confirmed'}`),
+                bpOk ? 'ok' : 'error',
               );
             } else if (result.status === 'working') {
               const priceStr = result.limit_price != null
