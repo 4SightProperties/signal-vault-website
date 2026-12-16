@@ -7,7 +7,7 @@
   <title>Signal Vault — Command Center</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="stylesheet" href="css/style.css">
-  <link rel="stylesheet" href="css/dashboard.css?v=20261225a">
+  <link rel="stylesheet" href="css/dashboard.css?v=20261226a">
 </head>
 <body>
 
@@ -223,6 +223,8 @@
         <div id="cockpitChart" class="cc-chart-canvas"></div>
         <div class="cc-chart-msg" id="chartMsg">Select a ticker</div>
       </div>
+      <!-- Fast exit bar: Exit buttons on touch devices, live exit status everywhere -->
+      <div class="fx-sticky" id="fxSticky" hidden aria-label="Fast exit"></div>
     </section>
 
     <!-- Option chain panel (live — /api/chain backend wired) -->
@@ -264,6 +266,18 @@
           <button class="dash-tab" id="tabOrder">Order</button>
         </div>
         <span class="dash-panel-meta" id="positionsMeta">live</span>
+        <!-- Fast exit hold duration (admin; js/fast-exit.js reveals it) -->
+        <div class="fx-set-wrap" id="fxSettingsWrap" hidden>
+          <button type="button" class="fx-set-btn" id="fxSettingsBtn" aria-expanded="false"
+                  aria-controls="fxSettingsPop" title="Exit hold duration">&#9881;</button>
+          <div class="fx-set-pop" id="fxSettingsPop" hidden role="dialog" aria-label="Exit settings">
+            <label class="fx-set-row">Exit hold
+              <input type="range" min="300" max="1500" step="50" value="600" aria-label="Exit hold duration in milliseconds">
+              <output>600 ms</output>
+            </label>
+            <div class="fx-set-note">Press-and-hold time before an Exit is sent (300&ndash;1500 ms).</div>
+          </div>
+        </div>
       </div>
 
       <!-- Positions view -->
@@ -551,7 +565,9 @@
 <script src="js/header-cells.js?v=20261223b"></script>
 <script src="js/signal-read.js?v=20261223b"></script>
 <script src="js/chart.js?v=20261223d"></script>
-<script src="js/chart-protect.js?v=20261216a"></script>
-<script src="js/dashboard.js?v=20261225a"></script>
+<script src="js/chart-protect.js?v=20261226a"></script>
+<script src="js/exit-hold.js?v=20261226a"></script>
+<script src="js/fast-exit.js?v=20261226b"></script>
+<script src="js/dashboard.js?v=20261226a"></script>
 </body>
 </html>

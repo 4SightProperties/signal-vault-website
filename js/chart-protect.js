@@ -26,6 +26,13 @@
 // commit → the line snaps to the broker's returned leg. Error → reason shown, line snaps back.
 // version_changed → lines refreshed, user told the bracket changed.
 //
+// Entry line: each position's entry as a stock level (stock price at entry when recorded, else the
+// entry premium mapped like the legs, "≈"), blue dotted, read-only. On it rides the fast-exit pill
+// (admin, mouse devices; js/fast-exit.js fills it — press-and-hold Exit, live status, Fill / Cancel).
+// The pill follows the line through pan / zoom and pins to the top / bottom edge with ▲ / ▼ when the
+// entry is off-screen, so Exit is always reachable. Touch devices get the sticky bar under the chart
+// instead (CSS @media (pointer: coarse) hides the pill).
+//
 // Pop-out (chart.html) runs this read-only (init({readOnly:true})). Display + order entry only
 // through the endpoints above; nothing here talks to the broker directly. Errors log with a
 // [protect] prefix and never propagate into the cockpit.
@@ -39,6 +46,7 @@
   const MIN_MOVE_PX = 2;
   const DEFAULT_TICKS = [{ below: 3.0, tick: 0.05 }, { below: null, tick: 0.10 }];
   const STYLE = {
+    entry: '#60a5fa',
     stop: '#ef4444', tp: '#22c55e',
     stopBot: 'rgba(239,68,68,0.55)', tpBot: 'rgba(34,197,94,0.55)',
     stale: '#6b7280',
@@ -54,6 +62,9 @@
   let seq = 0;
   let timer = null;
   let lines = [];                // [{pl, leg, pos, price}]
+  let entries = [];              // [{pl, pos, price}] entry lines (read-only)
+  const pills = new Map();       // position_id → {wrap, slot, pos, price}
+  let pillRaf = 0;
   let attachedTo = null;         // candles series the band primitive is attached to
   let band = null;
   let drag = null;               // {line, startPrice, startY, price, moved}
@@ -172,8 +183,80 @@
 
   // ── render ──────────────────────────────────────────────────────────────────
   function _clearLines(candles) {
-    for (const l of lines) { try { (candles || l.series).removePriceLine(l.pl); } catch (_) { /* gone */ } }
+    for (const l of lines.concat(entries)) { try { (candles || l.series).removePriceLine(l.pl); } catch (_) { /* gone */ } }
     lines = [];
+    entries = [];
+  }
+
+  // ── fast-exit pills on the entry line ────────────────────────────────────────
+  function _pillsEl() {
+    const L = _lwc();
+    if (!L || !L.host) return null;
+    const body = L.host.parentElement;
+    let el = body.querySelector(':scope > .cp-pills');
+    if (!el) { el = document.createElement('div'); el.className = 'cp-pills'; body.appendChild(el); }
+    return el;
+  }
+
+  function _syncPills(rows, multi) {
+    const host = _pillsEl();
+    const want = new Map();
+    if (host && !deps.readOnly && data && data.is_admin && window.FastExit) {
+      for (const pos of rows) {
+        if (pos.state !== 'open' && pos.state !== 'closing_pending') continue;
+        want.set(pos.position_id, pos);
+      }
+    }
+    for (const [pid, p] of pills) {
+      if (!want.has(pid) && !p.wrap.querySelector('.fx-holding')) { p.wrap.remove(); pills.delete(pid); }
+    }
+    for (const [pid, pos] of want) {
+      let p = pills.get(pid);
+      if (!p) {
+        const wrap = document.createElement('div');
+        wrap.className = 'fx-pill-wrap';
+        const slot = document.createElement('div');
+        slot.className = 'fx-slot';
+        slot.dataset.fxKind = 'pill';
+        slot.dataset.fxPid = pid;
+        wrap.appendChild(slot);
+        host.appendChild(wrap);
+        p = { wrap, slot };
+        pills.set(pid, p);
+      }
+      p.pos = pos;
+      p.price = _num(pos.entry_stock);
+      p.slot.dataset.fxLabel = multi ? _short(pos) : '';
+      window.FastExit.fill(p.slot);
+    }
+    if (pills.size && !pillRaf) pillRaf = requestAnimationFrame(_placePills);
+  }
+
+  // Ride the entry line through pan / zoom; pin to an edge (▲ / ▼) when it is off-screen.
+  function _placePills() {
+    pillRaf = 0;
+    if (!pills.size) return;
+    const L = _lwc();
+    if (L && L.candles && L.host) {
+      let mainH = L.host.clientHeight, axisW = 0;
+      try { mainH = L.chart.panes()[0].getHeight(); } catch (_) { /* older LWC */ }
+      try { axisW = L.chart.priceScale('right').width(); } catch (_) { /* ignore */ }
+      const placed = [];
+      for (const p of pills.values()) {
+        const h = p.wrap.offsetHeight || 30;
+        let y = p.price != null ? L.candles.priceToCoordinate(p.price) : null;
+        let edge = '';
+        if (y == null || !Number.isFinite(y)) { y = mainH / 2; edge = p.price == null ? 'none' : ''; }
+        if (y < h / 2 + 4) { y = h / 2 + 4; edge = edge || 'top'; }
+        if (y > mainH - h / 2 - 4) { y = mainH - h / 2 - 4; edge = edge || 'bottom'; }
+        for (const q of placed) if (Math.abs(q - y) < h + 4) y = q + h + 4;      // stack, never overlap
+        placed.push(y);
+        p.wrap.style.top = Math.round(y - h / 2) + 'px';
+        p.wrap.style.right = (axisW + 10) + 'px';
+        p.wrap.dataset.edge = edge;
+      }
+    }
+    pillRaf = requestAnimationFrame(_placePills);
   }
 
   function _tagsEl() {
@@ -226,6 +309,16 @@
         }
       }
     }
+    for (const pos of rows) {
+      const es = _num(pos.entry_stock);
+      if (es == null) continue;
+      const pl = candles.createPriceLine({
+        price: es, color: STYLE.entry, lineWidth: 1, lineStyle: LS.dotted, axisLabelVisible: true,
+        title: (pos.entry_stock_source === 'recorded' ? 'Entry' : 'Entry ≈') + (multi ? ' · ' + _short(pos) : ''),
+      });
+      entries.push({ pl, pos, price: es, series: candles });
+    }
+    _syncPills(rows, multi);
     if (band) band.set(bands);
     if (tagsEl) {
       tagsEl.innerHTML = tags.map(t => `<span class="cp-tag ${t.cls}" title="${_esc(t.title || '')}">${_esc(t.text)}</span>`).join('');
@@ -592,6 +685,9 @@
                                  y: (_lwc() && _lwc().candles) ? _lwc().candles.priceToCoordinate(l.price) : null,
                                  opts: l.pl.options() })),
         bands: band ? band.bands.slice() : [],
+        entries: entries.map(e => ({ pos: e.pos.position_id, price: e.price, title: e.pl.options().title })),
+        pills: [...pills.entries()].map(([pid, p]) => ({ pid, price: p.price, top: p.wrap.style.top,
+                                                         edge: p.wrap.dataset.edge, html: p.slot.innerHTML.length })),
         tags: Array.from(document.querySelectorAll('.cp-tags .cp-tag')).map(x => x.textContent),
       };
     },

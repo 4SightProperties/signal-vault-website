@@ -6639,6 +6639,7 @@ body.cc-full-rail .osp { display: block; padding: 0.45rem 0.5rem 0.5rem; border-
 .pos-bracket-badge.partial   { color: #d29922; border-color: rgba(210, 153, 34, 0.6); }
 .pos-bracket-badge.missing   { color: #fff; background: #da3633; }
 .pos-bracket-badge.unknown   { color: var(--text-muted); border-color: var(--border, #30363d); }
+.pos-bracket-badge.exiting   { color: #fde68a; border-color: rgba(251, 191, 36, 0.6); }
 
 .bracket-unprotected-banner {
   position: sticky;
@@ -6654,3 +6655,135 @@ body.cc-full-rail .osp { display: block; padding: 0.45rem 0.5rem 0.5rem; border-
 .bracket-unprotected-banner .bub-sep   { opacity: 0.6; margin: 0 4px; }
 
 .cockpit-no-broker-warn { color: #f85149; font-weight: 600; }
+
+/* ── Fast exit (js/fast-exit.js, js/exit-hold.js) ─────────────────────────── */
+/* Press-and-hold target: no scroll / zoom / selection / iOS callout under the thumb. */
+.fx-hold {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.fx-exit-btn {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 8px;
+  border: 1px solid rgba(239, 68, 68, 0.65);
+  background: rgba(239, 68, 68, 0.14);
+  color: #fca5a5;
+  font: 600 0.8rem/1 inherit;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: background 0.12s, transform 0.12s;
+}
+.fx-exit-btn:hover:not(:disabled) { background: rgba(239, 68, 68, 0.24); color: #fff; }
+.fx-exit-btn:focus-visible { outline: 2px solid #fca5a5; outline-offset: 2px; }
+.fx-exit-btn.fx-holding { background: rgba(239, 68, 68, 0.38); color: #fff; transform: scale(0.97); }
+.fx-exit-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.fx-exit-btn--card { width: 100%; }
+.fx-exit-btn--pill {
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 22px;
+  background: rgba(127, 29, 29, 0.92);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+.fx-ring { position: fixed; pointer-events: none; z-index: 10050; overflow: visible; }
+.fx-ring-bg { fill: none; stroke: rgba(239, 68, 68, 0.18); stroke-width: 5; }
+.fx-ring-fg { fill: none; stroke: #ef4444; stroke-width: 5; stroke-linecap: round; }
+
+.fx-slot:empty { display: none; }
+.pos-card .fx-slot { margin: 6px 0 4px; }
+.fx-idle { display: flex; flex-direction: column; gap: 4px; }
+.fx-live {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px;
+  padding: 6px 8px; border-radius: 8px;
+  border: 1px solid rgba(251, 191, 36, 0.45); background: rgba(251, 191, 36, 0.08);
+}
+.fx-st { font: 600 0.78rem/1.3 inherit; color: #fde68a; font-variant-numeric: tabular-nums; }
+.fx-sub { flex-basis: 100%; order: 2; font-size: 0.68rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.fx-acts { display: flex; gap: 6px; margin-left: auto; order: 1; }
+.fx-btn {
+  min-width: 44px; min-height: 44px; padding: 0 12px; border-radius: 8px; cursor: pointer;
+  font: 600 0.74rem/1 inherit; border: 1px solid var(--border-bright); background: var(--bg-elevated);
+  color: var(--text-primary, #e6edf3);
+}
+.fx-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.fx-fill { border-color: rgba(239, 68, 68, 0.65); color: #fca5a5; }
+.fx-fill:hover:not(:disabled) { background: rgba(239, 68, 68, 0.2); color: #fff; }
+.fx-cancel:hover:not(:disabled) { background: var(--bg-card-hover); }
+.fx-lbl { font-size: 0.66rem; color: var(--text-muted); }
+.fx-done { font-size: 0.72rem; color: var(--text-secondary, #9aa4b2); }
+.fx-done--ok { color: #4ade80; }
+.fx-done--bad, .fx-err { color: #f87171; font-size: 0.72rem; }
+
+/* chart pill on the entry line */
+.cp-pills { position: absolute; inset: 0; pointer-events: none; z-index: 6; }
+.fx-pill-wrap { position: absolute; pointer-events: auto; }
+.fx-pill-wrap .fx-idle { flex-direction: row; align-items: center; gap: 6px; }
+.fx-pill-wrap .fx-lbl {
+  padding: 2px 6px; border-radius: 4px; background: rgba(11, 14, 20, 0.85); color: #93c5fd;
+}
+.fx-pill-wrap .fx-done, .fx-pill-wrap .fx-err {
+  max-width: 220px; padding: 3px 6px; border-radius: 4px; background: rgba(11, 14, 20, 0.88);
+}
+.fx-live--pill {
+  flex-wrap: nowrap; padding: 3px 4px 3px 10px; border-radius: 24px;
+  background: rgba(11, 14, 20, 0.94); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+.fx-live--pill .fx-acts { margin-left: 4px; }
+.fx-live--pill .fx-btn { border-radius: 20px; padding: 0 10px; }
+.fx-pill-wrap[data-edge="top"]::before,
+.fx-pill-wrap[data-edge="bottom"]::before {
+  position: absolute; left: -14px; top: 50%; transform: translateY(-50%);
+  font-size: 0.7rem; color: #60a5fa;
+}
+.fx-pill-wrap[data-edge="top"]::before { content: "▲"; }
+.fx-pill-wrap[data-edge="bottom"]::before { content: "▼"; }
+
+/* sticky bar under the chart */
+.fx-sticky {
+  position: sticky; bottom: 0; z-index: 7;
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 6px 8px; border-top: 1px solid var(--border-bright);
+  background: rgba(18, 22, 32, 0.97);
+  padding-bottom: calc(6px + env(safe-area-inset-bottom, 0px));
+}
+.fx-sticky[hidden] { display: none; }
+.fx-row { display: flex; align-items: center; gap: 10px; }
+.fx-row-tk { flex: 0 0 auto; font: 600 0.76rem/1 inherit; color: var(--text-secondary, #9aa4b2); }
+.fx-row .fx-slot { flex: 1 1 auto; min-width: 0; }
+.fx-row .fx-idle { flex-direction: row; align-items: center; gap: 8px; }
+.fx-row .fx-exit-btn { flex: 1 1 auto; max-width: 320px; }
+
+/* Touch: Exit lives in the sticky bar, not on the chart (no clash with pan / zoom / drag). */
+@media (pointer: coarse) {
+  .cp-pills { display: none; }
+}
+/* Mouse: Exit lives on the chart pill; the bar only carries a working exit's live status. */
+@media (pointer: fine) {
+  .fx-sticky:not(.fx-sticky--has-active) { display: none; }
+  .fx-sticky .fx-row--idle { display: none; }
+}
+
+/* hold-duration setting */
+.fx-set-wrap { position: relative; margin-left: 6px; }
+.fx-set-wrap[hidden] { display: none; }
+.fx-set-btn {
+  width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--border);
+  background: transparent; color: var(--text-muted); cursor: pointer; font-size: 0.9rem;
+}
+.fx-set-btn:hover { color: var(--text-primary, #e6edf3); border-color: var(--border-bright); }
+.fx-set-pop {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; width: 250px;
+  padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border-bright);
+  background: var(--bg-elevated); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+.fx-set-pop[hidden] { display: none; }
+.fx-set-row { display: flex; align-items: center; gap: 8px; font-size: 0.74rem; color: var(--text-secondary, #9aa4b2); }
+.fx-set-row input { flex: 1 1 auto; min-width: 0; }
+.fx-set-row output { flex: 0 0 56px; text-align: right; font-variant-numeric: tabular-nums; color: var(--text-primary, #e6edf3); }
+.fx-set-note { margin-top: 6px; font-size: 0.66rem; color: var(--text-muted); }

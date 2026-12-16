@@ -612,6 +612,9 @@
     } else if (st === 'MISSING') {
       text = 'MISSING — no broker stop';
       cls  = 'missing';
+    } else if (st === 'EXITING') {
+      text = 'EXITING';
+      cls  = 'exiting';
     } else {
       text = 'bracket ?';
       cls  = 'unknown';
@@ -625,7 +628,7 @@
   // Red banner naming every unprotected broker position (tracked or not).
   function _renderBracketBanner(gaps) {
     let el = document.getElementById('bracketUnprotectedBanner');
-    const list = (gaps || []).filter(g => g && g.status !== 'PROTECTED');
+    const list = (gaps || []).filter(g => g && g.status !== 'PROTECTED' && g.status !== 'EXITING');
     if (!list.length) { if (el) el.remove(); return; }
     if (!el) {
       el = document.createElement('div');
@@ -644,7 +647,17 @@
     el.innerHTML = `<span class="bub-title">⚠ UNPROTECTED</span> ` + items.join(' <span class="bub-sep">|</span> ');
   }
 
+  // A WS tick rebuilds every card; a held Exit button must not be replaced under the finger
+  // (that would drop its pointer capture). Defer until the hold ends — at most 1.5 s.
+  let _deferredPositions = null;
+  if (window.ExitHold) {
+    window.ExitHold.onEnd(() => {
+      if (_deferredPositions) { const p = _deferredPositions; _deferredPositions = null; renderPositions(p); }
+    });
+  }
+
   function renderPositions(positions) {
+    if (window.ExitHold && window.ExitHold.active()) { _deferredPositions = positions; currentPositions = positions; return; }
     currentPositions = positions;
     _updateCenterLayout();
 
@@ -752,10 +765,11 @@
     <span class="pos-direction ${dir}">${dirLabel}</span>
     ${_bracketBadgeHtml(pos)}
   </div>
-  ${isClosingPending ? '<div class="pos-closing-pending-banner">Close pending — order placed, fill unconfirmed. GTC stop active.</div>' : ''}
+  ${isClosingPending && !(window.FastExit && window.FastExit.isExiting(pos.position_id)) ? '<div class="pos-closing-pending-banner">Close pending — order placed, fill unconfirmed. GTC stop active.</div>' : ''}
   <div class="pos-contract">
     $${pos.strike} · ${pos.expiry || ''} · ${pos.contracts_open}x · entry ${fmtPrice(pos.entry_price)}
   </div>
+  ${isAdmin && window.FastExit ? window.FastExit.cardSlotHtml(pos) : ''}
   ${livePnlHtml}
   ${peakPnlHtml}
   <div class="pos-trail-row">
@@ -782,6 +796,7 @@
 
     body.insertAdjacentHTML('beforeend', _renderOrphanSection());
     _wireOrderHandlers(body);
+    if (window.FastExit) window.FastExit.refresh();
 
     // Re-attach the preserved console — same node, no DOM destruction, no state loss.
     if (openConsoleId) {
@@ -1725,6 +1740,21 @@
           apiFetch, apiPost, esc: _esc,
           onCommitted: () => { try { _pollOrders(); } catch (_) { /* polled again soon */ } },
         });
+      }
+      // Fast exit (js/fast-exit.js + js/exit-hold.js) — admin only; the routes refuse anyone else.
+      if (window.FastExit && isAdmin) {
+        window.FastExit.init({
+          apiFetch, apiPost,
+          isAdmin: () => isAdmin,
+          getPositions: () => currentPositions,
+          getChartTicker: () => focusedTicker,
+          onChange: () => {
+            try { loadPositions(); _pollOrders(); } catch (_) { /* polled again soon */ }
+            if (window.CockpitProtect) window.CockpitProtect.refresh();
+          },
+        });
+        const fxs = document.getElementById('fxSettingsWrap');
+        if (fxs) fxs.hidden = false;
       }
       document.getElementById('chartCollapseBtn')?.addEventListener('click', () => {
         const col = document.querySelector('.cmd-col-center');
@@ -7822,11 +7852,10 @@
         ? '<span class="t2-leg-staged" data-staged="' + leg + '" style="display:none"></span>'
         : '';
       const dis      = isDimmed ? ' disabled' : '';
-      // SELL NOW slot — only on the TP leg when a bracket is resting (edit mode).
-      // Uses the same _sellSlotContent / 600ms hold mechanic as the strip chip.
-      const sellSlot = (leg === 'tp' && isEdit)
-        ? '<div class="rs-sell-slot t2-sell-slot">' + _sellSlotContent(pos.position_id, pos) + '</div>'
-        : '';
+      // SELL NOW (one-shot TP reprice to mid) was here; the card's fast Exit (js/fast-exit.js)
+      // replaces it: it walks the TP leg from mid to the bid with the stop leg left live.
+      // SELL ALL still uses _executeSellNow.
+      const sellSlot = '';
       // In propose mode: meta row omitted — a shared hint sits outside both legs.
       const metaRow = isProposeMode ? '' :
         '<div class="t2-leg-meta" data-leg-meta="' + leg + '">' +
