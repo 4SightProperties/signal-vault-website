@@ -5716,10 +5716,8 @@ tr.is-spot td, tr.is-spot th { border-top: 1px solid var(--text-secondary); bord
 /* Body: table + drawer */
 .sigv-body { flex: 1; display: flex; min-height: 0; overflow: hidden; }
 .sigv-table-wrap { flex: 1 1 auto; min-width: 0; overflow: auto; border-right: 1px solid var(--border); }
-.sigv-table { min-width: 1160px; }
 .sigv-row {
   display: grid;
-  grid-template-columns: 64px minmax(190px, 1.2fr) 250px 76px 86px 118px 66px 92px 66px 96px;
   align-items: center;
   column-gap: 0.5rem;
   width: 100%;
@@ -6421,14 +6419,186 @@ body.cc-full-rail .osp { display: block; padding: 0.45rem 0.5rem 0.5rem; border-
 .sr-earn.sr-earn-hard { color: #f87171; border-color: rgba(239,68,68,0.6); background: rgba(239,68,68,0.1); }
 .sr-news { color: #7dd3fc; border: 1px solid rgba(125,211,252,0.5); background: rgba(125,211,252,0.08); }
 .sr-badge.sr-stale { opacity: 0.55; }
-.sigv-tkstack { display: flex; flex-direction: column; min-width: 0; gap: 0.08rem; }
-.sigv-tkline { display: flex; align-items: center; gap: 0.3rem; }
 .sig-card > .sr-ctx { margin: 0.1rem 0 0.15rem; }
 .sigv-d-read .sr-ctx { margin-left: 0.5rem; }
 
-/* Signals table: 13 columns (Batch 1b adds ATR used, Flow, Spread; Setup widened) */
-.sigv-table { min-width: 1500px; }
-.sigv-row { grid-template-columns: 64px minmax(200px, 1.2fr) 250px 140px 108px 118px 64px 86px 118px 66px 92px 66px 96px; }
+/* ════════════════════════════════════════════════════════════════
+   Signals table — layout / legibility pass. Display only.
+   One grid template shared by the header and every row (so a header always sits over
+   its column), cells laid out as fixed sub-columns, the table sized to its container
+   (no sideways scroll): below the full width the lowest-priority columns drop out —
+   Spread → Flow → Ref ask → ATR used → Setup → Contract — each of which is still in
+   the detail drawer. Widths are container widths of #sigvTableWrap.
+   ════════════════════════════════════════════════════════════════ */
+.sigv-wrap {
+  --sigv-dim: #8a97ab;            /* secondary text: ≥ 5:1 on row, hover and selected backgrounds (AA) */
+}
+.sigv-table-wrap { container: sigvt / inline-size; }
+.sigv-table {
+  /* sub-column widths (px) */
+  --tk-dir: 24px; --tk-name: 70px; --tk-sq: 62px; --tk-n: 40px;
+  --fr-st: 70px; --fr-pct: 50px; --fr-atr: 62px; --fr-tape: 96px;
+  --ct-k: 56px; --ct-dte: 40px;
+  --sn-age: 22px;
+  /* column tracks: min (tightest that still fits the content) → comfortable max */
+  --c-time: minmax(54px, 64px);
+  --c-tk: calc(var(--tk-dir) + var(--tk-name) + var(--tk-sq) + var(--tk-n) + 15px);
+  --c-fresh: calc(var(--fr-st) + var(--fr-pct) + var(--fr-atr) + var(--fr-tape) + 15px);
+  --c-setup: minmax(146px, 180px);
+  --c-atru: minmax(118px, 124px);
+  --c-flow: minmax(82px, 96px);
+  --c-spread: minmax(54px, 64px);
+  --c-tier: minmax(74px, 84px);
+  --c-contract: minmax(102px, 112px);
+  --c-ask: minmax(56px, 64px);
+  --c-since: minmax(92px, 100px);
+  --c-best: minmax(54px, 68px);
+  --c-status: minmax(94px, 104px);
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.sigv-row {
+  grid-template-columns: var(--c-time) var(--c-tk) var(--c-fresh) var(--c-setup) var(--c-atru) var(--c-flow)
+    var(--c-spread) var(--c-tier) var(--c-contract) var(--c-ask) var(--c-since) var(--c-best) var(--c-status);
+  /* even gaps: 8px when tight, growing with spare width, capped at 24px */
+  column-gap: clamp(8px, calc((100cqi - 1540px) / 12), 24px);
+  box-sizing: border-box;
+  height: 52px;                    /* every head row: two lines reserved, badge line or not */
+  padding-left: clamp(6px, calc((100cqi - 1534px) / 2), 12px);
+  padding-right: clamp(2px, calc((100cqi - 1534px) / 2), 12px);
+  font-size: 13px;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+.sigv-row.sigv-child { height: 34px; }
+.sigv-head {
+  height: 34px;
+  font-size: 12px;
+  letter-spacing: 0.05em;
+  color: var(--sigv-dim);
+}
+.sigv-row .sigv-c { min-width: 0; }
+.sigv-row.sigv-sel { box-shadow: inset 2px 0 0 var(--blue); }   /* inset: no layout shift */
+
+/* Fired */
+.sigv-row:not(.sigv-head) .sigv-c-time { font-family: inherit; font-size: 12px; color: var(--sigv-dim); }
+
+/* Ticker: side | ticker + star + 10m dot | 6-cloud squares | ×N, sector + badges on line two */
+.sigv-row .sigv-c-tk {
+  display: grid;
+  grid-template-columns: var(--tk-dir) var(--tk-name) var(--tk-sq) var(--tk-n);
+  grid-template-rows: 18px 16px;
+  column-gap: 5px;
+  row-gap: 3px;
+  align-items: center;
+  align-content: center;
+}
+.sigv-head .sigv-c-tk { display: block; }
+.sigv-c-tk > .sigv-dir { grid-area: 1 / 1; font-size: 12px; white-space: nowrap; }
+.sigv-tk-name { grid-area: 1 / 2; display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; }
+.sigv-tk-name .sigv-tk { font-size: 14px; overflow: hidden; text-overflow: ellipsis; }
+.sigv-tk-name .sig-star { flex: none; }
+.sigv-tk-sq { grid-area: 1 / 3; display: flex; align-items: center; }
+.sigv-tk-sq .cs-strip { margin-left: 0; }
+.sigv-tk-n { grid-area: 1 / 4; display: flex; align-items: center; }
+.sigv-tk-n .sigv-multi { font-size: 12px; padding: 1px 6px; }
+.sigv-tk-ctx { grid-area: 2 / 2 / 3 / 5; display: flex; align-items: center; min-width: 0; overflow: hidden; }
+.sigv-tk-ctx .sr-ctx { flex-wrap: nowrap; gap: 6px; min-width: 0; }
+.sigv-tk-ctx .sr-theme { font-size: 12px; letter-spacing: 0.03em; color: var(--sigv-dim);
+  flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sigv-tk-ctx .sr-badge { flex: none; font-size: 12px; letter-spacing: 0.02em; padding: 0 5px; line-height: 15px; }
+.sigv-child .sigv-c-tk { padding-left: 0; grid-template-rows: auto; }
+.sigv-child .sigv-refire { grid-area: 1 / 2 / 2 / 5; padding-left: 12px; font-size: 12px; color: var(--sigv-dim); white-space: nowrap; }
+
+/* From trigger: state badge | % | ATR | against-tape badge */
+.sigv-row .sigv-c-fresh {
+  display: grid;
+  grid-template-columns: var(--fr-st) var(--fr-pct) var(--fr-atr) var(--fr-tape);
+  column-gap: 5px;
+  align-items: center;
+}
+.sigv-head .sigv-c-fresh { display: block; }
+.sigv-c-fresh .sr-fresh { display: contents; font-size: 13px; }
+.sigv-c-fresh .sr-fresh b { grid-column: 1; text-align: center; font-size: 12px; letter-spacing: 0; padding: 1px 0; }
+.sigv-c-fresh .sr-f-pct { grid-column: 2; text-align: right; }
+.sigv-c-fresh .sr-f-sep { display: none; }
+.sigv-c-fresh .sr-f-atr { grid-column: 3; text-align: right; font-size: 12px; }
+.sigv-c-fresh .sr-tape { grid-column: 4; margin-left: 0; font-size: 12px; letter-spacing: 0.02em; text-align: center; padding: 1px 0; }
+
+/* Setup */
+.sigv-c-setup .sr-setup { font-size: 13px; }
+
+/* Fixed-width badges, text centred: ATR used, Tier, Status */
+.sigv-c-atru .sr-atru,
+.sigv-c-tier .sig-tier,
+.sigv-c-status .sigv-status { display: block; box-sizing: border-box; width: 100%; text-align: center;
+  font-size: 12px; line-height: 16px; padding: 1px 0; overflow: hidden; text-overflow: ellipsis; }
+.sigv-c-tier .sig-tier, .sigv-c-status .sigv-status { letter-spacing: 0.03em; }
+.sigv-c-atru .sr-atru, .sigv-c-atru .sr-atru.sr-atru-exhausted { letter-spacing: 0.01em; }
+.sigv-head .sigv-c-atru, .sigv-head .sigv-c-tier, .sigv-head .sigv-c-status { text-align: center; }
+
+/* Flow: glyph | value (right-aligned under a right-aligned header) */
+.sigv-row:not(.sigv-head) .sigv-c-flow .sr-flow { display: grid; grid-template-columns: 18px 1fr; column-gap: 6px; width: 100%; }
+.sigv-c-flow .univ-f7 { grid-column: 1; justify-self: start; }
+.sigv-c-flow .sr-flow-net { grid-column: 2; text-align: right; font-size: 13px; }
+.sigv-c-flow .sr-flow.sigv-dim { grid-template-columns: 1fr; text-align: right; font-size: 13px; color: var(--sigv-dim); }
+
+/* Contract: strike + C/P | DTE at a fixed x */
+.sigv-row:not(.sigv-head) .sigv-c-contract { display: grid; grid-template-columns: var(--ct-k) var(--ct-dte); column-gap: 6px; align-items: baseline; }
+.sigv-c-contract .sigv-dim { grid-column: 2; font-size: 12px; color: var(--sigv-dim); }
+
+/* Since sig: value right-aligned | snapshot age */
+.sigv-row:not(.sigv-head) .sigv-c-since { display: grid; grid-template-columns: 1fr var(--sn-age); column-gap: 4px; align-items: baseline; }
+.sigv-c-since .sigv-since-v { grid-column: 1; text-align: right; }
+.sigv-c-since .sigv-age { grid-column: 2; text-align: left; font-size: 12px; color: var(--sigv-dim); }
+.sigv-head .sigv-c-since { padding-right: calc(var(--sn-age) + 4px); overflow: visible; }
+
+/* Column drop-out (container = #sigvTableWrap). Full table ≈ 1534px (13 columns at their
+   minimums, 8px gaps). Order: Spread → Flow → Best → Since sig → Ref ask → Setup → Contract →
+   ATR used. Every dropped value is in the detail drawer. 1920 viewport ≈ 1539px: all 13.
+   1440 (≈ 1059px): Fired · Ticker · From trigger · ATR used · Tier · Contract · Status. */
+@container sigvt (max-width: 1533px) {
+  .sigv-table .sigv-c-spread { display: none !important; }
+  .sigv-row { grid-template-columns: var(--c-time) var(--c-tk) var(--c-fresh) var(--c-setup) var(--c-atru) var(--c-flow) var(--c-tier) var(--c-contract) var(--c-ask) var(--c-since) var(--c-best) var(--c-status); }
+}
+@container sigvt (max-width: 1471px) {
+  .sigv-table .sigv-c-flow { display: none !important; }
+  .sigv-row { grid-template-columns: var(--c-time) var(--c-tk) var(--c-fresh) var(--c-setup) var(--c-atru) var(--c-tier) var(--c-contract) var(--c-ask) var(--c-since) var(--c-best) var(--c-status); }
+}
+@container sigvt (max-width: 1381px) {
+  .sigv-table .sigv-c-best { display: none !important; }
+  .sigv-row { grid-template-columns: var(--c-time) var(--c-tk) var(--c-fresh) var(--c-setup) var(--c-atru) var(--c-tier) var(--c-contract) var(--c-ask) var(--c-since) var(--c-status); }
+}
+@container sigvt (max-width: 1319px) {
+  .sigv-table .sigv-c-since { display: none !important; }
+  .sigv-row { grid-template-columns: var(--c-time) var(--c-tk) var(--c-fresh) var(--c-setup) var(--c-atru) var(--c-tier) var(--c-contract) var(--c-ask) var(--c-status); }
+}
+@container sigvt (max-width: 1219px) {
+  .sigv-table .sigv-c-ask { display: none !important; }
+  .sigv-row { grid-template-columns: var(--c-time) var(--c-tk) var(--c-fresh) var(--c-setup) var(--c-atru) var(--c-tier) var(--c-contract) var(--c-status); }
+}
+@container sigvt (max-width: 1155px) {
+  .sigv-table .sigv-c-setup { display: none !important; }
+  .sigv-row { grid-template-columns: var(--c-time) var(--c-tk) var(--c-fresh) var(--c-atru) var(--c-tier) var(--c-contract) var(--c-status); }
+}
+@container sigvt (max-width: 1001px) {
+  .sigv-table .sigv-c-contract { display: none !important; }
+  .sigv-row { grid-template-columns: var(--c-time) var(--c-tk) var(--c-fresh) var(--c-atru) var(--c-tier) var(--c-status); }
+}
+@container sigvt (max-width: 891px) {
+  .sigv-table .sigv-c-atru { display: none !important; }
+  .sigv-row { grid-template-columns: var(--c-time) var(--c-tk) var(--c-fresh) var(--c-tier) var(--c-status); }
+}
+
+/* Signals toolbar: chip groups share one row height, baseline and left edge; counts and
+   "as of" sit on the first row's centre line. */
+.sigv-toolbar { align-items: flex-start; padding-top: 6px; padding-bottom: 6px; }
+.sigv-toolbar .sigv-counts,
+.sigv-toolbar .univ-freshness { height: 24px; display: flex; align-items: center; }
+.sigv-toolbar .univ-freshness { margin-left: auto; white-space: nowrap; }
+.sigv-toolbar .sigv-filters { align-items: center; row-gap: 6px; }
+.sigv-toolbar .univ-fgroup { height: 24px; align-items: center; }
+.sigv-toolbar .univ-fchip { line-height: 14px; }
 
 /* Signals toolbar additions */
 .sigv-minpx { width: 4.2rem; background: var(--bg-elevated); color: var(--text-primary); border: 1px solid var(--border);

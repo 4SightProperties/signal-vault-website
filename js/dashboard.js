@@ -11666,15 +11666,18 @@
       const best   = _sigvBest(r);
       const cls = 'sigv-row' + (r.closed ? ' sigv-closed' : '') + (sel ? ' sigv-sel' : '') +
                   (opts.child ? ' sigv-child' : '');
+      // Ticker cell = fixed sub-columns (side | ticker + star + 10m dot | 6-cloud squares | ×N),
+      // with the sector label and NEWS / EARNINGS badges on a reserved second line under the ticker.
       const tickerCell = opts.child
         ? `<span class="sigv-refire">↳ fire ${fireNo[key] || '?'}</span>`
         : `<span class="sigv-dir ${isPut ? 'put' : 'call'}">${isPut ? '▼ P' : '▲ C'}</span>` +
-          '<span class="sigv-tkstack"><span class="sigv-tkline">' +
+          '<span class="sigv-tk-name">' +
           `<span class="sigv-tk">${_esc(r.ticker || '?')}</span>` +
           (r.prime_star ? '<span class="sig-star" title="PRIME star">★</span>' : '') +
-          _sigvCloudGlyph(r.ticker, univMap) + _csPh(r.ticker) +
-          (opts.n > 1 ? `<span class="sigv-multi">×${opts.n} ${opts.open ? '▾' : '▸'}</span>` : '') +
-          `</span>${_srCtxPh(r.ticker)}</span>`;
+          _sigvCloudGlyph(r.ticker, univMap) + '</span>' +
+          `<span class="sigv-tk-sq">${_csPh(r.ticker)}</span>` +
+          `<span class="sigv-tk-n">${opts.n > 1 ? `<span class="sigv-multi">×${opts.n} ${opts.open ? '▾' : '▸'}</span>` : ''}</span>` +
+          `<span class="sigv-tk-ctx">${_srCtxPh(r.ticker)}</span>`;
       const expandAttr = opts.n > 1 ? ` aria-expanded="${opts.open ? 'true' : 'false'}"` : '';
       return `<button type="button" class="${cls}" data-key="${_esc(key)}" data-ticker="${_esc(r.ticker || '')}"` +
              ` data-head="${opts.child ? 0 : 1}" data-n="${opts.n || 1}" aria-pressed="${sel ? 'true' : 'false'}"${expandAttr}>` +
@@ -11683,26 +11686,28 @@
         `<span class="sigv-c sigv-c-fresh">${_srFreshPh(r.ticker, r.direction, r.fire_px)}${_srTapePh(r.direction)}</span>` +
         `<span class="sigv-c sigv-c-setup">${_srSetupHtml(r.setup_type, r.direction)}</span>` +
         `<span class="sigv-c sigv-c-atru">${opts.child ? '' : _srAtruPh(r.ticker)}</span>` +
-        `<span class="sigv-c sigv-c-flow">${opts.child ? '' : _srFlowHtml(r.ticker)}</span>` +
+        `<span class="sigv-c sigv-r sigv-c-flow">${opts.child ? '' : _srFlowHtml(r.ticker)}</span>` +
         `<span class="sigv-c sigv-r sigv-c-spread">${opts.child ? '' : _srSpreadPh(r.ticker)}</span>` +
-        `<span class="sigv-c">${_sigvTierBadge(r)}</span>` +
-        `<span class="sigv-c">${_sigvContract(r)}</span>` +
-        `<span class="sigv-c sigv-r">${_sigvAsk(r)}</span>` +
-        `<span class="sigv-c sigv-r"><span class="${_sigvPctCls(r.last_snapshot_pct).trim()}">${_sigvPct(r.last_snapshot_pct)}</span>` +
+        `<span class="sigv-c sigv-c-tier">${_sigvTierBadge(r)}</span>` +
+        `<span class="sigv-c sigv-c-contract">${_sigvContract(r)}</span>` +
+        `<span class="sigv-c sigv-r sigv-c-ask">${_sigvAsk(r)}</span>` +
+        `<span class="sigv-c sigv-r sigv-c-since"><span class="sigv-since-v ${_sigvPctCls(r.last_snapshot_pct).trim()}">${_sigvPct(r.last_snapshot_pct)}</span>` +
           (snapAge != null ? ` <span class="sigv-age" title="last 10-minute snapshot">${_sigvAgeTxt(snapAge)}</span>` : '') + '</span>' +
-        `<span class="sigv-c sigv-r"><span class="${_sigvPctCls(best).trim()}">${_sigvPct(best)}</span></span>` +
-        `<span class="sigv-c">${_sigvStatusBadge(r)}</span>` +
+        `<span class="sigv-c sigv-r sigv-c-best"><span class="${_sigvPctCls(best).trim()}">${_sigvPct(best)}</span></span>` +
+        `<span class="sigv-c sigv-c-status">${_sigvStatusBadge(r)}</span>` +
       '</button>';
     };
 
+    const SIGV_HEAD_R = new Set(['flow', 'spread', 'ask', 'since', 'best']);   // numeric → right-aligned
     const head =
       '<div class="sigv-row sigv-head" aria-hidden="true">' +
-        [['Fired'], ['Ticker'], ['From trigger'], ['Setup'],
-         ['ATR used', "Today's true range (gap to prior close counts) ÷ daily ATR (amber ≥ 75 %, red EXHAUSTED ≥ 100 %)"],
-         ['Flow <7D', '<7DTE options flow (Universe column): glyph + estimated net premium'],
-         ['Spread', '10m 5/12 cloud width ÷ price'],
-         ['Tier'], ['Contract'], ['Ref ask'], ['Since sig'], ['Best'], ['Status']]
-          .map(([h, tip], i) => `<span class="sigv-c${i === 6 || (i >= 9 && i <= 11) ? ' sigv-r' : ''}"${tip ? ` title="${_esc(tip)}"` : ''}>${_esc(h)}</span>`).join('') +
+        [['Fired', 'time'], ['Ticker', 'tk'], ['From trigger', 'fresh'], ['Setup', 'setup'],
+         ['ATR used', 'atru', "Today's true range (gap to prior close counts) ÷ daily ATR (amber ≥ 75 %, red EXHAUSTED ≥ 100 %)"],
+         ['Flow <7D', 'flow', '<7DTE options flow (Universe column): glyph + estimated net premium'],
+         ['Spread', 'spread', '10m 5/12 cloud width ÷ price'],
+         ['Tier', 'tier'], ['Contract', 'contract'], ['Ref ask', 'ask'], ['Since sig', 'since'], ['Best', 'best'], ['Status', 'status']]
+          .map(([h, col, tip]) => `<span class="sigv-c sigv-c-${col}${SIGV_HEAD_R.has(col) ? ' sigv-r' : ''}"` +
+            `${tip ? ` title="${_esc(tip)}"` : ''}>${_esc(h)}</span>`).join('') +
       '</div>';
     const body = groups.map(g => {
       const open = signalsExpanded.has(g[0].ticker);
@@ -12333,7 +12338,10 @@
         if (fr.movePct == null) { el.textContent = ''; el.removeAttribute('title'); return; }
         const txt = SR_.freshnessText(fr);
         const sp = txt.indexOf(' ');
-        el.innerHTML = `<b>${_esc(txt.slice(0, sp))}</b>${_esc(txt.slice(sp))}`;
+        const rest = txt.slice(sp + 1), dot = rest.indexOf(' · ');
+        el.innerHTML = `<b>${_esc(txt.slice(0, sp))}</b>` + (dot < 0 ? `<span class="sr-f-pct">${_esc(rest)}</span>`
+          : `<span class="sr-f-pct">${_esc(rest.slice(0, dot))}</span><span class="sr-f-sep">·</span>` +
+            `<span class="sr-f-atr">${_esc(rest.slice(dot + 3))}</span>`);
         el.title = SR_.freshnessTip(fr, fpx, px, dir);
       });
       const tp = _srTape();
