@@ -11684,7 +11684,7 @@
         `<span class="sigv-c sigv-c-time">${r.fire_time ? _esc(_fmtClockET(r.fire_time)) : '—'}</span>` +
         `<span class="sigv-c sigv-c-tk">${tickerCell}</span>` +
         `<span class="sigv-c sigv-c-fresh">${_srFreshPh(r.ticker, r.direction, r.fire_px)}${_srTapePh(r.direction)}</span>` +
-        `<span class="sigv-c sigv-c-setup">${_srSetupHtml(r.setup_type, r.direction)}</span>` +
+        `<span class="sigv-c sigv-c-setup">${_srSetupHtml(r.setup_type, r.direction, null, true)}</span>` +
         `<span class="sigv-c sigv-c-atru">${opts.child ? '' : _srAtruPh(r.ticker)}</span>` +
         `<span class="sigv-c sigv-r sigv-c-flow">${opts.child ? '' : _srFlowHtml(r.ticker)}</span>` +
         `<span class="sigv-c sigv-r sigv-c-spread">${opts.child ? '' : _srSpreadPh(r.ticker)}</span>` +
@@ -12166,10 +12166,12 @@
   const ctxCache   = {};             // ticker -> { ts, data }
   let ctxInFlight  = false;
 
-  function _srSetupHtml(type, dir, cls) {
+  function _srSetupHtml(type, dir, cls, fullTip) {
     if (!SR_) return _sigvS(type) || '—';
     const n = SR_.setupName(type, dir);
-    return `<span class="${cls || 'sr-setup'}${n.known ? '' : ' sr-setup-raw'}" title="${_esc(n.tip)}">${_esc(n.name)}</span>`;
+    // fullTip (Signals table, where the label can truncate): full label first, then the internal type
+    const tip = fullTip ? `${n.name}\n${n.tip}` : n.tip;
+    return `<span class="${cls || 'sr-setup'}${n.known ? '' : ' sr-setup-raw'}" title="${_esc(tip)}">${_esc(n.name)}</span>`;
   }
   function _srAtruPh(t) { return t ? `<span class="sr-atru" data-sr-atru="${_srAttr(t)}"></span>` : ''; }
   function _srSpreadPh(t) { return t ? `<span class="sr-spread" data-sr-spread="${_srAttr(t)}">—</span>` : ''; }
