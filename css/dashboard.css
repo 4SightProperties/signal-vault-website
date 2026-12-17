@@ -6720,29 +6720,80 @@ body.cc-full-rail .osp { display: block; padding: 0.45rem 0.5rem 0.5rem; border-
 .fx-done--ok { color: #4ade80; }
 .fx-done--bad, .fx-err { color: #f87171; font-size: 0.72rem; }
 
-/* chart pill on the entry line */
-.cp-pills { position: absolute; inset: 0; pointer-events: none; z-index: 6; }
-.fx-pill-wrap { position: absolute; pointer-events: auto; }
-.fx-pill-wrap .fx-idle { flex-direction: row; align-items: center; gap: 6px; }
-.fx-pill-wrap .fx-lbl {
-  padding: 2px 6px; border-radius: 4px; background: rgba(11, 14, 20, 0.85); color: #93c5fd;
+/* position strip pinned to the top of the chart (js/cockpit-strip.js): a row ABOVE the canvas in the
+   chart panel's flex column — the chart shrinks, nothing is drawn over candles / lines / labels */
+.cp-strip {
+  flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
+  min-height: 34px; padding: 4px 8px; border-bottom: 1px solid var(--border);
+  background: rgba(18, 22, 32, 0.96); font-size: 0.74rem; font-variant-numeric: tabular-nums;
 }
-.fx-pill-wrap .fx-done, .fx-pill-wrap .fx-err {
-  max-width: 220px; padding: 3px 6px; border-radius: 4px; background: rgba(11, 14, 20, 0.88);
+.cp-strip[hidden] { display: none; }
+.cp-strip[data-mode="armed"] { border-bottom-style: dashed; }
+.cps-nav { display: flex; align-items: center; gap: 2px; }
+.cps-nav:empty { display: none; }
+.cps-nav-btn {
+  min-width: 24px; height: 24px; border-radius: 5px; border: 1px solid var(--border);
+  background: transparent; color: var(--text-secondary, #9aa4b2); cursor: pointer;
 }
-.fx-live--pill {
-  flex-wrap: nowrap; padding: 3px 4px 3px 10px; border-radius: 24px;
-  background: rgba(11, 14, 20, 0.94); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+.cps-nav-btn:hover { color: var(--text-primary, #e6edf3); border-color: var(--border-bright); }
+.cps-nav-n { min-width: 26px; text-align: center; color: var(--text-muted); font-size: 0.68rem; }
+.cps-info { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; flex: 1 1 auto; min-width: 0; }
+.cps-k { font-weight: 600; color: #93c5fd; }
+.cps-v { color: var(--text-primary, #e6edf3); }
+.cps-v i, .cps-est i { font-style: normal; color: var(--text-muted); margin-right: 2px; }
+.cps-pnl { font-weight: 600; }
+.cps-pos { color: #4ade80; }
+.cps-neg { color: #f87171; }
+.cps-tag {
+  padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(96, 165, 250, 0.5);
+  color: #93c5fd; font-size: 0.64rem; letter-spacing: 0.04em; text-transform: uppercase;
 }
-.fx-live--pill .fx-acts { margin-left: 4px; }
-.fx-live--pill .fx-btn { border-radius: 20px; padding: 0 10px; }
-.fx-pill-wrap[data-edge="top"]::before,
-.fx-pill-wrap[data-edge="bottom"]::before {
-  position: absolute; left: -14px; top: 50%; transform: translateY(-50%);
-  font-size: 0.7rem; color: #60a5fa;
+.cps-muted { color: var(--text-muted); }
+.cps-group { display: inline-flex; flex-wrap: wrap; gap: 2px 10px; padding-left: 10px; border-left: 1px solid var(--border); }
+.cps-est { color: var(--text-secondary, #9aa4b2); }
+.cps-est--r::first-letter { color: #f87171; }
+.cps-est--s::first-letter { color: #4ade80; }
+.cps-acts { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.cps-acts[hidden] { display: none; }
+.cps-resync {
+  height: 30px; padding: 0 10px; border-radius: 6px; cursor: pointer; font: 600 0.72rem/1 inherit;
+  border: 1px solid var(--border-bright); background: var(--bg-elevated); color: var(--text-primary, #e6edf3);
 }
-.fx-pill-wrap[data-edge="top"]::before { content: "▲"; }
-.fx-pill-wrap[data-edge="bottom"]::before { content: "▼"; }
+.cps-resync:disabled { opacity: 0.45; cursor: not-allowed; }
+.cps-resync--due { border-color: rgba(245, 158, 11, 0.8); color: #fbbf24; }
+.cp-strip .fx-slot { flex: 0 0 auto; }
+.cp-strip .fx-idle { flex-direction: row; align-items: center; gap: 6px; }
+.cp-strip .fx-exit-btn { min-height: 30px; padding: 0 12px; border-radius: 6px; }
+.cp-strip .fx-live { flex-wrap: nowrap; padding: 2px 4px 2px 8px; }
+.cp-strip .fx-btn { min-height: 30px; padding: 0 10px; }
+.cp-strip .fx-done, .cp-strip .fx-err { max-width: 260px; }
+.fx-kbd {
+  display: inline-block; margin-left: 6px; padding: 0 4px; border-radius: 3px;
+  border: 1px solid currentColor; font: 600 0.6rem/1.35 ui-monospace, SFMono-Regular, Menlo, monospace;
+  opacity: 0.75; vertical-align: 1px;
+}
+
+/* crosshair legend: option estimate line + "Option est." toggle */
+.cc-lg-estrow { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
+.cc-lg-est { color: #fde68a; }
+.cc-est-tg {
+  pointer-events: auto; cursor: pointer; padding: 0 6px; height: 18px; border-radius: 9px;
+  border: 1px solid var(--border); background: rgba(11, 14, 20, 0.8); color: var(--text-muted);
+  font: 600 0.62rem/1 inherit;
+}
+.cc-est-tg.on { border-color: rgba(253, 230, 138, 0.55); color: #fde68a; }
+
+/* cockpit toast (exit shortcuts, re-sync) */
+.ck-toast {
+  position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 12px); z-index: 10060;
+  max-width: min(560px, 92vw); padding: 8px 14px; border-radius: 8px; pointer-events: none;
+  background: var(--bg-elevated); border: 1px solid var(--border-bright); color: var(--text-primary, #e6edf3);
+  font-size: 0.78rem; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); opacity: 0; transition: opacity 0.15s, transform 0.15s;
+}
+.ck-toast--on { opacity: 1; transform: translate(-50%, 0); }
+.ck-toast--ok { border-color: rgba(74, 222, 128, 0.6); }
+.ck-toast--error { border-color: rgba(248, 113, 113, 0.7); color: #fecaca; }
+.fx-set-row--gap { margin-top: 10px; }
 
 /* sticky bar under the chart */
 .fx-sticky {
@@ -6759,14 +6810,14 @@ body.cc-full-rail .osp { display: block; padding: 0.45rem 0.5rem 0.5rem; border-
 .fx-row .fx-idle { flex-direction: row; align-items: center; gap: 8px; }
 .fx-row .fx-exit-btn { flex: 1 1 auto; max-width: 320px; }
 
-/* Touch: Exit lives in the sticky bar, not on the chart (no clash with pan / zoom / drag). */
+/* Touch: Exit lives in the sticky bar, not in the strip (no clash with pan / zoom / drag). */
 @media (pointer: coarse) {
-  .cp-pills { display: none; }
+  .cp-strip .fx-slot { display: none; }
+  .fx-kbd { display: none; }
 }
-/* Mouse: Exit lives on the chart pill; the bar only carries a working exit's live status. */
+/* Mouse: Exit + its live status live in the strip above the chart; no bar under it. */
 @media (pointer: fine) {
-  .fx-sticky:not(.fx-sticky--has-active) { display: none; }
-  .fx-sticky .fx-row--idle { display: none; }
+  .fx-sticky { display: none; }
 }
 
 /* hold-duration setting */

@@ -3,10 +3,11 @@
 // Three places show the same control, all as `.fx-slot[data-fx-pid][data-fx-kind]` elements that
 // this module fills and re-fills on every status poll:
 //   card    each position card (dashboard.js renderPositions)
-//   pill    on the chart, riding the entry line (chart-protect.js creates the element)
+//   strip   the position strip pinned to the top of the chart (js/cockpit-strip.js creates it),
+//           mouse devices; carries the keyboard hints "Hold S" / "B" / "Esc" (js/exit-keys.js)
 //   sticky  a bar under the chart: on touch devices (pointer: coarse) it carries the Exit buttons
-//           for the chart's ticker instead of the pill; on mouse devices it appears only while
-//           an exit is working, as the live status line.
+//           for the chart's ticker instead of the strip's control; hidden on mouse devices (the
+//           strip shows the live status there).
 // Idle → "Hold to exit" (ExitHold press-and-hold, no dialog). Working → "working @ $X · n/N
 // filled", "Fill now" (one click: straight to the bid) and "Cancel" (one click: original
 // protection back).
@@ -35,6 +36,21 @@
   function active(pid) {
     const x = exits.get(pid);
     return !!x && !TERMINAL.has(x.status);
+  }
+  function canFillNow(pid) {
+    const x = exits.get(pid);
+    if (!x || !active(pid) || pending.has(pid)) return false;
+    const atBid = x.price != null && x.bid != null && x.price <= x.bid + 1e-6;
+    return x.status === 'working' && !atBid;
+  }
+  function canCancelExit(pid) {
+    const x = exits.get(pid);
+    return !!x && active(pid) && !pending.has(pid) && (x.status === 'working' || x.status === 'starting');
+  }
+  function canStart(pid) {
+    if (!deps.isAdmin() || pending.has(pid) || active(pid)) return false;
+    const pos = (deps.getPositions() || []).find(p => p.position_id === pid);
+    return !disableReason(pos);
   }
   function recentDone(pid) {
     const x = exits.get(pid);
@@ -79,20 +95,21 @@
     const busy = pending.has(pid);
     const err = localErr.get(pid);
     const lbl = label ? `<span class="fx-lbl">${esc(label)}</span>` : '';
+    const kb = kind === 'strip';
+    const hint = k => (kb ? ` <kbd class="fx-kbd">${k}</kbd>` : '');
     if (x && active(pid)) {
-      const atBid = x.price != null && x.bid != null && x.price <= x.bid + 1e-6;
-      const canFill = x.status === 'working' && !atBid;
-      const canCancel = x.status === 'working' || x.status === 'starting';
-      const compact = kind === 'pill';
+      const canFill = canFillNow(pid);
+      const canCancel = canCancelExit(pid);
+      const compact = kind === 'pill' || kind === 'strip';
       return `<div class="fx-live${compact ? ' fx-live--pill' : ''}" role="status" aria-live="polite">` +
         lbl +
         `<span class="fx-st">${esc(statusLine(x))}</span>` +
         (compact ? '' : `<span class="fx-sub">${esc(subLine(x))}</span>`) +
         `<span class="fx-acts">` +
         `<button type="button" class="fx-btn fx-fill" data-fx-act="fill"${canFill && !busy ? '' : ' disabled'}` +
-        ` title="Move the sell straight to the bid">${compact ? 'Fill' : 'Fill now'}${x.bid != null && !compact ? ' @ ' + $(x.bid) : ''}</button>` +
+        ` title="Move the sell straight to the bid${kb ? ' (B)' : ''}">${kind === 'pill' ? 'Fill' : 'Fill now'}${x.bid != null && !compact ? ' @ ' + $(x.bid) : ''}${hint('B')}</button>` +
         `<button type="button" class="fx-btn fx-cancel" data-fx-act="cancel"${canCancel && !busy ? '' : ' disabled'}` +
-        ` title="Stop exiting and put the original protection back">Cancel</button>` +
+        ` title="Stop exiting and put the original protection back${kb ? ' (Esc)' : ''}">Cancel${hint('Esc')}</button>` +
         `</span></div>`;
     }
     const done = recentDone(pid);
@@ -103,11 +120,11 @@
     }
     const why = disableReason(pos);
     const dis = why || busy ? ' disabled' : '';
-    const text = busy ? 'Starting…' : kind === 'pill' ? 'Exit' : 'Hold to exit';
+    const text = (busy ? 'Starting…' : kind === 'pill' ? 'Exit' : 'Hold to exit') + (busy ? '' : hint('Hold S'));
     return `<div class="fx-idle">${lbl}` +
       `<button type="button" class="fx-exit-btn fx-exit-btn--${kind}" data-fx-act="exit"${dis}` +
       ` aria-label="Press and hold to exit ${esc(pos.ticker || '')} ${esc(label || '')}"` +
-      ` title="${esc(why ? 'Exit unavailable — ' + why : 'Press and hold ' + window.ExitHold.getHoldMs() + ' ms to exit: sell at the mid, walk to the bid')}">` +
+      ` title="${esc(why ? 'Exit unavailable — ' + why : 'Press and hold ' + window.ExitHold.getHoldMs() + ' ms to exit: sell at the mid, walk to the bid' + (kb ? ' (or hold S)' : ''))}">` +
       `${text}</button>${doneHtml}${errHtml}</div>`;
   }
 
@@ -284,6 +301,9 @@
     fill: fillSlot,
     refresh: refreshAll,
     isExiting: active,
+    // keyboard shortcuts (js/exit-keys.js): same requests as the buttons
+    start, fillNow, cancel, canStart, canFillNow, canCancel: canCancelExit,
+    isPending: pid => pending.has(pid),
     snapshot: pid => exits.get(pid) || null,
     _debug: () => ({ exits: [...exits.values()], pending: [...pending] }),
   };

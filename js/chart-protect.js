@@ -27,11 +27,20 @@
 // version_changed → lines refreshed, user told the bracket changed.
 //
 // Entry line: each position's entry as a stock level (stock price at entry when recorded, else the
-// entry premium mapped like the legs, "≈"), blue dotted, read-only. On it rides the fast-exit pill
-// (admin, mouse devices; js/fast-exit.js fills it — press-and-hold Exit, live status, Fill / Cancel).
-// The pill follows the line through pan / zoom and pins to the top / bottom edge with ▲ / ▼ when the
-// entry is off-screen, so Exit is always reachable. Touch devices get the sticky bar under the chart
-// instead (CSS @media (pointer: coarse) hides the pill).
+// entry premium mapped like the legs), blue dotted, read-only, axis label only (no title, nothing
+// rides on it). The Exit control lives in the position strip above the chart (js/cockpit-strip.js).
+//
+// Stock anchors + drift (server: tradebot/core/bracket_anchors.py): when the user's STOCK level for
+// a leg is known (TP level picked at arm, or a dragged line) the line sits at that level and reads
+// "Stop 692.50 · broker $0.64 · now ≈ $0.58" — broker premium vs the model premium at that level
+// now. Axis label amber + "⚠" when they differ by > 10 % (server drift.warn). Re-sync (strip
+// button, resync()) recomputes both legs from the anchors; nothing changes orders automatically.
+//
+// Option est. (legend toggle, default on when a contract is armed or held): line labels append
+// "now ≈ $X · ±Y%" (vs the entry premium), live while dragging; legendEst() feeds the crosshair
+// legend; estimates()/state() feed the strip. Same model as the projection grid (σ back-solved from
+// the mid on the trading-time basis; T = now for the grid's "Now" column, T_close for its "Close").
+// Armed contracts: GET /api/orders/option-model (admin) every 30 s and on every strike switch.
 //
 // Pop-out (chart.html) runs this read-only (init({readOnly:true})). Display + order entry only
 // through the endpoints above; nothing here talks to the broker directly. Errors log with a
@@ -47,6 +56,7 @@
   const DEFAULT_TICKS = [{ below: 3.0, tick: 0.05 }, { below: null, tick: 0.10 }];
   const STYLE = {
     entry: '#60a5fa',
+    drift: '#f59e0b',
     stop: '#ef4444', tp: '#22c55e',
     stopBot: 'rgba(239,68,68,0.55)', tpBot: 'rgba(34,197,94,0.55)',
     stale: '#6b7280',
@@ -63,8 +73,12 @@
   let timer = null;
   let lines = [];                // [{pl, leg, pos, price}]
   let entries = [];              // [{pl, pos, price}] entry lines (read-only)
-  const pills = new Map();       // position_id → {wrap, slot, pos, price}
-  let pillRaf = 0;
+  let selectedPid = null;        // the strip's position (S / B / Esc target)
+  let armed = null;              // {ticker, option_symbol, strike, expiry, direction, label, mid}
+  let armedModel = null;         // option-model payload for `armed`
+  let armedSeq = 0, armedTimer = null;
+  let estPref = null;            // null = auto (on); true / false = legend toggle
+  const listeners = new Set();   // strip etc.: called after data / selection / armed changes
   let attachedTo = null;         // candles series the band primitive is attached to
   let band = null;
   let drag = null;               // {line, startPrice, startY, price, moved}
@@ -160,11 +174,35 @@
     const c = String(pos.contract || '');
     return c.split(' ').slice(1).join(' ') || c;
   }
+  const _f2 = v => (v == null ? '—' : Number(v).toFixed(2));
+  function _pct(v, base) {
+    if (v == null || !(base > 0)) return '';
+    const x = (v / base - 1) * 100;
+    return (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(0) + '%';
+  }
+  function estOn() { return estPref == null ? true : estPref; }
+  function _lineStock(leg) { return leg.anchor_stock != null ? leg.anchor_stock : leg.est_stock; }
+  // "Stop 692.50 · broker $0.64 · now ≈ $0.58"   (anchored; amber ⚠ when drifted)
+  // "Stop ≈ 692.10 · broker $0.64"               (no anchor: the premium's mapped level)
+  // dragging: "Stop 690.00 · → $0.55 · now ≈ $0.55 · −54%"  (→ = tick-rounded order price)
   function _title(leg, pos, multi, stockOverride, premOverride) {
     const name = leg.leg === 'stop' ? 'Stop' : 'TP';
-    const S = stockOverride != null ? stockOverride : leg.est_stock;
-    const p = premOverride != null ? premOverride : leg.premium;
-    let t = (leg.source === 'bot' ? 'bot ' : '') + name + ' ≈ ' + $(S) + ' · ' + $(p);
+    const dragging = stockOverride != null;
+    const anchored = !dragging && leg.anchor_stock != null;
+    const S = dragging ? stockOverride : _lineStock(leg);
+    const warn = anchored && leg.drift && leg.drift.warn;
+    let t = (warn ? '⚠ ' : '') + (leg.source === 'bot' ? 'bot ' : '') + name
+      + (anchored || dragging ? ' ' : ' ≈ ') + _f2(S);
+    t += dragging ? ' · → ' + $(premOverride)
+                  : ' · ' + (leg.source === 'broker' ? 'broker ' : '') + $(leg.premium);
+    // Kept short on purpose (several positions' lines share the pane): the model premium only
+    // where it says something — anchored legs (drift vs broker) and while dragging (+ ±% vs entry).
+    // An unanchored leg sits at the premium's own mapped level, so model = broker there.
+    let v = null;
+    if (anchored && leg.drift) v = leg.drift.model_premium;
+    else if (dragging) v = bsPrice(pos.model, S);
+    if (v != null) t += ' · now ≈ ' + $(v);
+    if (v != null && dragging) { const pc = _pct(v, _num(pos.entry_price)); if (pc) t += ' · ' + pc; }
     if (leg.band && stockOverride == null) {
       t += ' ±' + ((leg.band.hi - leg.band.lo) / 2).toFixed(2);
     }
@@ -174,11 +212,13 @@
   }
   function _style(leg) {
     const isStop = leg.leg === 'stop';
+    const drift = leg.anchor_stock != null && leg.drift && leg.drift.warn;
     if (leg.source === 'bot') return { color: isStop ? STYLE.stopBot : STYLE.tpBot, lineStyle: LS.dotted, lineWidth: 1 };
     if (leg.reliability === 'stale') return { color: STYLE.stale, lineStyle: leg.iv_source === 'vendor_iv' ? LS.dashed : LS.solid, lineWidth: 1 };
     const color = isStop ? STYLE.stop : STYLE.tp;
     return { color, lineStyle: leg.reliability === 'vendor_iv' ? LS.dashed : LS.solid,
-             lineWidth: leg.draggable ? 2 : 1 };
+             lineWidth: leg.draggable ? 2 : 1,
+             axisLabelColor: drift ? STYLE.drift : color, axisLabelTextColor: drift ? '#111827' : '#ffffff' };
   }
 
   // ── render ──────────────────────────────────────────────────────────────────
@@ -186,77 +226,6 @@
     for (const l of lines.concat(entries)) { try { (candles || l.series).removePriceLine(l.pl); } catch (_) { /* gone */ } }
     lines = [];
     entries = [];
-  }
-
-  // ── fast-exit pills on the entry line ────────────────────────────────────────
-  function _pillsEl() {
-    const L = _lwc();
-    if (!L || !L.host) return null;
-    const body = L.host.parentElement;
-    let el = body.querySelector(':scope > .cp-pills');
-    if (!el) { el = document.createElement('div'); el.className = 'cp-pills'; body.appendChild(el); }
-    return el;
-  }
-
-  function _syncPills(rows, multi) {
-    const host = _pillsEl();
-    const want = new Map();
-    if (host && !deps.readOnly && data && data.is_admin && window.FastExit) {
-      for (const pos of rows) {
-        if (pos.state !== 'open' && pos.state !== 'closing_pending') continue;
-        want.set(pos.position_id, pos);
-      }
-    }
-    for (const [pid, p] of pills) {
-      if (!want.has(pid) && !p.wrap.querySelector('.fx-holding')) { p.wrap.remove(); pills.delete(pid); }
-    }
-    for (const [pid, pos] of want) {
-      let p = pills.get(pid);
-      if (!p) {
-        const wrap = document.createElement('div');
-        wrap.className = 'fx-pill-wrap';
-        const slot = document.createElement('div');
-        slot.className = 'fx-slot';
-        slot.dataset.fxKind = 'pill';
-        slot.dataset.fxPid = pid;
-        wrap.appendChild(slot);
-        host.appendChild(wrap);
-        p = { wrap, slot };
-        pills.set(pid, p);
-      }
-      p.pos = pos;
-      p.price = _num(pos.entry_stock);
-      p.slot.dataset.fxLabel = multi ? _short(pos) : '';
-      window.FastExit.fill(p.slot);
-    }
-    if (pills.size && !pillRaf) pillRaf = requestAnimationFrame(_placePills);
-  }
-
-  // Ride the entry line through pan / zoom; pin to an edge (▲ / ▼) when it is off-screen.
-  function _placePills() {
-    pillRaf = 0;
-    if (!pills.size) return;
-    const L = _lwc();
-    if (L && L.candles && L.host) {
-      let mainH = L.host.clientHeight, axisW = 0;
-      try { mainH = L.chart.panes()[0].getHeight(); } catch (_) { /* older LWC */ }
-      try { axisW = L.chart.priceScale('right').width(); } catch (_) { /* ignore */ }
-      const placed = [];
-      for (const p of pills.values()) {
-        const h = p.wrap.offsetHeight || 30;
-        let y = p.price != null ? L.candles.priceToCoordinate(p.price) : null;
-        let edge = '';
-        if (y == null || !Number.isFinite(y)) { y = mainH / 2; edge = p.price == null ? 'none' : ''; }
-        if (y < h / 2 + 4) { y = h / 2 + 4; edge = edge || 'top'; }
-        if (y > mainH - h / 2 - 4) { y = mainH - h / 2 - 4; edge = edge || 'bottom'; }
-        for (const q of placed) if (Math.abs(q - y) < h + 4) y = q + h + 4;      // stack, never overlap
-        placed.push(y);
-        p.wrap.style.top = Math.round(y - h / 2) + 'px';
-        p.wrap.style.right = (axisW + 10) + 'px';
-        p.wrap.dataset.edge = edge;
-      }
-    }
-    pillRaf = requestAnimationFrame(_placePills);
   }
 
   function _tagsEl() {
@@ -297,11 +266,13 @@
           continue;
         }
         const st = _style(leg);
+        const at = _lineStock(leg);
         const pl = candles.createPriceLine({
-          price: leg.est_stock, color: st.color, lineWidth: st.lineWidth, lineStyle: st.lineStyle,
+          price: at, color: st.color, lineWidth: st.lineWidth, lineStyle: st.lineStyle,
           axisLabelVisible: true, title: _title(leg, pos, multi),       // LWC hides the title without it
+          ...(st.axisLabelColor ? { axisLabelColor: st.axisLabelColor, axisLabelTextColor: st.axisLabelTextColor } : {}),
         });
-        lines.push({ pl, leg, pos, price: leg.est_stock, series: candles, multi });
+        lines.push({ pl, leg, pos, price: at, series: candles, multi });
         if (leg.band) {
           bands.push({ lo: leg.band.lo, hi: leg.band.hi,
                        fill: leg.leg === 'stop' ? STYLE.bandStop : STYLE.bandTp,
@@ -312,14 +283,14 @@
     for (const pos of rows) {
       const es = _num(pos.entry_stock);
       if (es == null) continue;
-      const pl = candles.createPriceLine({
-        price: es, color: STYLE.entry, lineWidth: 1, lineStyle: LS.dotted, axisLabelVisible: true,
-        title: (pos.entry_stock_source === 'recorded' ? 'Entry' : 'Entry ≈') + (multi ? ' · ' + _short(pos) : ''),
+      const pl = candles.createPriceLine({           // thin line + axis label only
+        price: es, color: STYLE.entry, lineWidth: 1, lineStyle: LS.dotted, axisLabelVisible: true, title: '',
       });
       entries.push({ pl, pos, price: es, series: candles });
     }
-    _syncPills(rows, multi);
     if (band) band.set(bands);
+    _fixSelection();
+    _notify();
     if (tagsEl) {
       tagsEl.innerHTML = tags.map(t => `<span class="cp-tag ${t.cls}" title="${_esc(t.title || '')}">${_esc(t.text)}</span>`).join('');
       tagsEl.hidden = !tags.length;
@@ -431,7 +402,9 @@
     const lab = _labelEl();
     lab.hidden = false;
     lab.innerHTML = `<b>${l.leg.leg === 'stop' ? 'Stop' : 'TP'} ≈ ${$(drag.price)}</b>`
-      + `<span>${$(l.leg.premium)} → ${rounded != null ? $(rounded) : '—'}</span>`
+      + `<span>${$(l.leg.premium)} → ${rounded != null ? $(rounded) : '—'}`
+      + (prem != null ? ` · now ≈ ${$(prem)}${_pct(prem, _num(l.pos.entry_price)) ? ' · ' + _pct(prem, _num(l.pos.entry_price)) : ''}` : '')
+      + `</span>`
       + (prem != null && rounded != null && Math.abs(prem - rounded) > 0.004
          ? `<em>${prem.toFixed(3)} rounds ${l.leg.leg === 'stop' ? 'down' : 'up'}</em>` : '')
       + `<em>Esc cancels</em>`;
@@ -589,7 +562,7 @@
     try {
       r = await deps.apiPost('/api/orders/protective-lines/commit', {
         position_id: l.pos.position_id, leg: l.leg.leg,
-        premium: pv.rounded_premium, version: l.pos.version,
+        premium: pv.rounded_premium, version: l.pos.version, stock_price: modal.stock,
       });
     } catch (e) {
       _el('cpModalCancel').disabled = false;
@@ -618,6 +591,62 @@
       const fl = _failedLegsText(res.failed_legs);
       _status((res.error || 'Broker rejected the change') + (fl && !(res.error || '').includes(fl) ? ' — ' + fl : ''), 'error');
     }
+  }
+
+
+  // ── selection / armed contract / estimates (strip, legend, shortcuts) ────────
+  function _openRows() {
+    const rows = data && data.ticker === ticker ? data.positions || [] : [];
+    return rows.filter(p => p.state === 'open' || p.state === 'closing_pending');
+  }
+  function _fixSelection() {
+    const rows = _openRows();
+    if (!rows.some(p => p.position_id === selectedPid)) selectedPid = rows.length ? rows[0].position_id : null;
+  }
+  function _notify() {
+    for (const fn of listeners) { try { fn(); } catch (e) { console.warn(TAG, 'listener', e && e.message); } }
+  }
+  function _selectedRow() {
+    return _openRows().find(p => p.position_id === selectedPid) || null;
+  }
+  // The contract the estimates describe: the selected held position on this ticker, else the
+  // armed contract (same ticker, model loaded). basis = what ±% is measured against.
+  function _focus() {
+    const pos = _selectedRow();
+    if (pos && pos.model && pos.model.sigma) {
+      return { kind: 'held', label: String(pos.contract || _short(pos)), model: pos.model, basis: _num(pos.entry_price), basisName: 'entry' };
+    }
+    if (armed && armed.ticker === ticker && armedModel && armedModel.model && armedModel.model.sigma) {
+      const q = armedModel.quote || {};
+      const mid = _num(armed.mid) || _num(q.mid);
+      return { kind: 'armed', label: armed.label, model: armedModel.model, basis: mid, basisName: 'mid' };
+    }
+    return null;
+  }
+  function estimate(S, f) {
+    f = f || _focus();
+    if (!f || !(S > 0)) return null;
+    const now = bsPrice(f.model, S);
+    const close = f.model.T_close != null ? bsPrice({ ...f.model, T: f.model.T_close }, S) : null;
+    return { contract: f.label, kind: f.kind, now, close, pct: now != null ? _pct(now, f.basis) : '',
+             basis: f.basis, basisName: f.basisName };
+  }
+
+  async function _loadArmed() {
+    if (!armed || !deps.apiFetch) return;
+    const my = ++armedSeq, a = armed;
+    let r;
+    try {
+      r = await deps.apiFetch('/api/orders/option-model?ticker=' + encodeURIComponent(a.ticker)
+        + '&option_symbol=' + encodeURIComponent(a.option_symbol) + '&strike=' + encodeURIComponent(a.strike)
+        + '&expiry=' + encodeURIComponent(a.expiry) + '&direction=' + encodeURIComponent(a.direction));
+    } catch (e) {
+      if (!(e && (e.status === 403 || e.status === 404))) console.warn(TAG, 'option model failed:', e && e.message ? e.message : e);
+      return;
+    }
+    if (my !== armedSeq || !armed || armed.option_symbol !== a.option_symbol) return;
+    armedModel = r;
+    _notify();
   }
 
   // ── bind ────────────────────────────────────────────────────────────────────
@@ -658,6 +687,64 @@
 
     refresh: _safe(function () { _load(); }, 'refresh'),
 
+    // ── strip / legend / shortcuts ──
+    onChange(fn) { if (typeof fn === 'function') listeners.add(fn); },
+    // Open positions on the chart's ticker (protective-lines rows) + the strip's selection.
+    state() {
+      return { ticker, isAdmin: !!(data && data.is_admin), readOnly: !!deps.readOnly,
+               positions: _openRows(), selectedPid, armed, armedModel, estOn: estOn(),
+               estAvailable: !!_focus() };
+    },
+    select: _safe(function (pid) {
+      if (_openRows().some(p => p.position_id === pid) && pid !== selectedPid) { selectedPid = pid; _notify(); }
+    }, 'select'),
+    selected() { return _selectedRow(); },
+    // dashboard.js armContract / disarm. Same symbol → mid update only; a new strike re-fetches.
+    setArmed: _safe(function (a) {
+      if (!a) {
+        if (!armed) return;
+        armed = null; armedModel = null; armedSeq++;
+        if (armedTimer) { clearInterval(armedTimer); armedTimer = null; }
+        _notify(); return;
+      }
+      const t = String(a.ticker || '').toUpperCase();
+      if (armed && armed.option_symbol === a.option_symbol) { armed = { ...armed, ...a, ticker: t }; _notify(); return; }
+      armed = { ...a, ticker: t };
+      armedModel = null;
+      estPref = null;                                // default on for each newly armed contract
+      if (!armedTimer) armedTimer = setInterval(_safe(() => { if (armed && !document.hidden) _loadArmed(); }, 'armed poll'), REFRESH_MS);
+      _notify();
+      _loadArmed();
+    }, 'setArmed'),
+    setEst: _safe(function (on) { estPref = !!on; _render(); _notify(); }, 'setEst'),
+    estOn,
+    estimate,
+    // Crosshair legend line: "@ 692.50 → 12/19 630C ≈ $1.42 (+18%) · now". null = nothing armed/held.
+    legendEst(S) {
+      const f = _focus();
+      if (!f) return null;
+      const e = estimate(S, f);
+      return { on: estOn(), text: e && e.now != null
+        ? `@ ${_f2(S)} → ${e.contract} ≈ ${$(e.now)}${e.pct ? ' (' + e.pct + ')' : ''} · now`
+        : null,
+        title: e && e.close != null ? `by close ≈ ${$(e.close)} · ±% vs ${e.basisName} ${$(e.basis)} · same model as the projection grid`
+                                     : `±% vs ${f.basisName} · same model as the projection grid (Now column)` };
+    },
+    // Manual re-sync of the selected (or given) position's OCO from its stock levels.
+    resync: async function (pid) {
+      const pos = _openRows().find(p => p.position_id === (pid || selectedPid));
+      if (!pos) throw new Error('no position');
+      try {
+        const r = await deps.apiPost('/api/orders/protective-lines/resync', { position_id: pos.position_id, version: pos.version });
+        if (r && r.position) _replacePosition(r.position);
+        _render();
+        if (deps.onCommitted) deps.onCommitted(r);
+        return r;
+      } finally {
+        _load();
+      }
+    },
+
     // Working orders from dashboard.js' /api/orders/working poll: refresh when anything on this
     // ticker's contracts changes (fill, cancel, re-price, re-protect).
     noteOrders: _safe(function (orders) {
@@ -686,8 +773,7 @@
                                  opts: l.pl.options() })),
         bands: band ? band.bands.slice() : [],
         entries: entries.map(e => ({ pos: e.pos.position_id, price: e.price, title: e.pl.options().title })),
-        pills: [...pills.entries()].map(([pid, p]) => ({ pid, price: p.price, top: p.wrap.style.top,
-                                                         edge: p.wrap.dataset.edge, html: p.slot.innerHTML.length })),
+        selectedPid, armed, armedModel: !!armedModel, estOn: estOn(),
         tags: Array.from(document.querySelectorAll('.cp-tags .cp-tag')).map(x => x.textContent),
       };
     },

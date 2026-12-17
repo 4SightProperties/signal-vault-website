@@ -7,7 +7,7 @@
   <title>Signal Vault — Command Center</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="stylesheet" href="css/style.css">
-  <link rel="stylesheet" href="css/dashboard.css?v=20261226a">
+  <link rel="stylesheet" href="css/dashboard.css?v=20261229a">
 </head>
 <body>
 
@@ -275,7 +275,12 @@
               <input type="range" min="300" max="1500" step="50" value="600" aria-label="Exit hold duration in milliseconds">
               <output>600 ms</output>
             </label>
-            <div class="fx-set-note">Press-and-hold time before an Exit is sent (300&ndash;1500 ms).</div>
+            <div class="fx-set-note">Press-and-hold time before an Exit is sent (300&ndash;1500 ms). Keyboard: hold S on the chart&rsquo;s position, B fills now, Esc cancels.</div>
+            <label class="fx-set-row fx-set-row--gap">Stop floor
+              <input type="range" id="fxFloorPct" min="10" max="90" step="5" value="50" aria-label="Re-sync stop floor, percent of entry premium">
+              <output id="fxFloorOut">50%</output>
+            </label>
+            <div class="fx-set-note">Re-sync never sets the option stop below this % of the entry premium. Fixed at entry for each new position.</div>
           </div>
         </div>
       </div>
@@ -564,10 +569,12 @@
 <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.4.0/dist/lightweight-charts.standalone.production.js"></script>
 <script src="js/header-cells.js?v=20261223b"></script>
 <script src="js/signal-read.js?v=20261223b"></script>
-<script src="js/chart.js?v=20261228a"></script>
-<script src="js/chart-protect.js?v=20261226a"></script>
-<script src="js/exit-hold.js?v=20261226a"></script>
-<script src="js/fast-exit.js?v=20261226b"></script>
-<script src="js/dashboard.js?v=20261228b"></script>
+<script src="js/chart.js?v=20261229a"></script>
+<script src="js/chart-protect.js?v=20261229a"></script>
+<script src="js/exit-hold.js?v=20261229a"></script>
+<script src="js/fast-exit.js?v=20261229a"></script>
+<script src="js/cockpit-strip.js?v=20261229a"></script>
+<script src="js/exit-keys.js?v=20261229a"></script>
+<script src="js/dashboard.js?v=20261229a"></script>
 </body>
 </html>

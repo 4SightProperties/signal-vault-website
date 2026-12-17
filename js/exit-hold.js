@@ -10,6 +10,9 @@
 // Hold duration: cockpit setting, localStorage sv_exit_hold_ms, 300–1500 ms, default 600.
 // ExitHold.active() is true while a hold is in progress — dashboard.js defers position
 // re-renders so the held button is never replaced under the finger.
+// ExitHold.beginExternal(btn, { onComplete }) / ExitHold.releaseExternal(): a hold driven by a
+// global key (js/exit-keys.js, "Hold S") — same duration and ring, centred on btn; releasing
+// before it completes (releaseExternal) sends nothing.
 (() => {
   'use strict';
 
@@ -139,8 +142,19 @@
     btn.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); });
   }
 
+  function beginExternal(btn, opts) {
+    if (!btn || !opts || typeof opts.onComplete !== 'function') return false;
+    if (!begin(btn, opts, null, 0, 0)) return false;
+    current.external = true;
+    return true;
+  }
+  function releaseExternal() {
+    if (current && current.external) end(false);
+  }
+
   window.ExitHold = {
-    attach, getHoldMs, setHoldMs, clampMs,
+    attach, getHoldMs, setHoldMs, clampMs, beginExternal, releaseExternal,
+    externalActive: () => !!(current && current.external),
     active: () => !!current,
     onEnd: fn => listeners.add(fn),
     cancel: () => end(false),

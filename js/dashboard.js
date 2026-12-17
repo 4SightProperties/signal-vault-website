@@ -576,6 +576,7 @@
       if (msg.type === 'positions_init' || msg.type === 'positions') {
         renderPositions(msg.data || []);
         if (window.CockpitProtect) window.CockpitProtect.notePositions(msg.data || []);
+        if (window.CockpitStrip) window.CockpitStrip.refresh();
       } else if (msg.type === 'forming_bar' || msg.type === 'bars_subscribed' || msg.type === 'error') {
         if (window.CockpitChart) window.CockpitChart.onWsMessage(msg);
         if (msg.type !== 'error') _busPost({ type: 'ws', msg });
@@ -1761,6 +1762,7 @@
       if (window.FastExit && isAdmin) {
         window.FastExit.init({
           apiFetch, apiPost,
+          toast: (m, k) => { if (window.CockpitToast) window.CockpitToast(m, k); },
           isAdmin: () => isAdmin,
           getPositions: () => currentPositions,
           getChartTicker: () => focusedTicker,
@@ -1771,6 +1773,26 @@
         });
         const fxs = document.getElementById('fxSettingsWrap');
         if (fxs) fxs.hidden = false;
+        _wireFloorSetting();
+      }
+      // Position strip above the chart (js/cockpit-strip.js) + S / B / Esc (js/exit-keys.js): admin.
+      if (window.CockpitStrip && isAdmin) {
+        window.CockpitStrip.init({
+          isAdmin: () => isAdmin,
+          getPositions: () => currentPositions,
+          // nearest resistance / support for the option estimates — same picks as armContract's seed
+          getSR: () => {
+            const c = srLevelsCache;
+            const ok = c && !(c.ticker && focusedTicker && String(c.ticker).toUpperCase() !== String(focusedTicker).toUpperCase());
+            const sr = ok ? { up: c.overhead_swings?.[0] ?? c.round_above ?? null, dn: c.underfoot_swings?.[0] ?? c.round_below ?? null } : null;
+            if (sr && sr.up != null && sr.dn != null) return sr;
+            const ch = window.CockpitChart && window.CockpitChart.nearestLevels ? window.CockpitChart.nearestLevels() : null;
+            return { up: sr && sr.up != null ? sr.up : ch && ch.up, dn: sr && sr.dn != null ? sr.dn : ch && ch.dn };
+          },
+        });
+      }
+      if (window.ExitKeys && isAdmin) {
+        window.ExitKeys.init({ isAdmin: () => isAdmin, cockpitVisible: () => _cockpitVisible() });
       }
       document.getElementById('chartCollapseBtn')?.addEventListener('click', () => {
         const col = document.querySelector('.cmd-col-center');
@@ -3167,6 +3189,7 @@
     expiryEl.innerHTML  = '<option value="">— loading —</option>';
     _stopArmedQuoteLoops();
     armedContract         = null;
+    if (window.CockpitProtect) window.CockpitProtect.setArmed(null);
     chainArmedCloudLevels = null;
     matrixProjCache       = null;
     payoutCurveCache      = null;
@@ -3235,6 +3258,7 @@
     _ospRender();
     _stopArmedQuoteLoops();
     armedContract         = null;
+    if (window.CockpitProtect) window.CockpitProtect.setArmed(null);
     chainArmedCloudLevels = null;
     matrixProjCache       = null;
     payoutCurveCache      = null;
@@ -3606,6 +3630,7 @@
     _ocoButtonRefreshFn = null;
     armedContract = { ...strike, bias };
     _updateCenterLayout();
+    _feedArmedToChart();
     const _isCall = bias === 'bullish';
     chainArmedCloudLevels = (srLevelsCache?.cloud_levels || []).map(c => ({
       label: c.label,
@@ -4579,6 +4604,16 @@
             if ((effectiveExitLayer === 'oco_bracket' || effectiveExitLayer === 'stop_only') && _ocoStopStash) {
               body.stop_price = parseFloat(_ocoStopStash);
             }
+            // Stock level behind the TP (a picked level button, not ×1.50 / typed) + the option-stop
+            // floor setting → bracket anchors (chart drift labels, manual Re-sync). Never change the order.
+            if (effectiveExitLayer === 'oco_bracket' || effectiveExitLayer === 'tp_only') {
+              const _hit = _ocoLvlStash && _ocoLvlStash !== '×1.50' && _ocoLvlStash !== 'custom'
+                ? (_rrProfitSide || []).find(d => (d.lvl.label || '?') === _ocoLvlStash) : null;
+              if (_hit && _hit.lvl && _hit.lvl.price > 0 && ocoTpPayload !== undefined) body.tp_stock = _hit.lvl.price;
+            }
+            if (effectiveExitLayer === 'oco_bracket' || effectiveExitLayer === 'stop_only') {
+              body.stop_floor_pct = _stopFloorPct() / 100;
+            }
             const result = await apiPost('/api/v1/orders/open', body);
 
             if (result.status === 'filled') {
@@ -4924,10 +4959,49 @@
     _renderQuoteAge();
   }
 
+  // Option-stop floor for manual Re-sync: % of the entry premium the stop may never go below,
+  // sent with each OCO / stop-only entry and fixed there (server: bracket_anchors). 10–90, default 50.
+  const STOP_FLOOR_LS = 'sv_stop_floor_pct';
+  function _stopFloorPct() {
+    let v = NaN;
+    try { v = parseInt(localStorage.getItem(STOP_FLOOR_LS), 10); } catch (_) { /* storage blocked */ }
+    return Number.isFinite(v) ? Math.min(90, Math.max(10, v)) : 50;
+  }
+  function _wireFloorSetting() {
+    const inp = document.getElementById('fxFloorPct'), out = document.getElementById('fxFloorOut');
+    if (!inp || !out || inp.__wired) return;
+    inp.__wired = true;
+    const sync = () => { inp.value = _stopFloorPct(); out.textContent = inp.value + '%'; };
+    sync();
+    inp.addEventListener('input', () => {
+      const v = Math.min(90, Math.max(10, parseInt(inp.value, 10) || 50));
+      try { localStorage.setItem(STOP_FLOOR_LS, String(v)); } catch (_) { /* storage blocked */ }
+      out.textContent = v + '%';
+    });
+    document.getElementById('fxSettingsBtn')?.addEventListener('click', sync);
+  }
+
+  // Armed contract → chart-protect.js (option-estimate legend, strip "Armed" row). Same symbol
+  // again = mid refresh only; a new strike re-fetches the model.
+  function _feedArmedToChart() {
+    if (!window.CockpitProtect) return;
+    if (!armedContract || !armedContract.symbol) { window.CockpitProtect.setArmed(null); return; }
+    const a = armedContract;
+    const d = a.option_type || (a.bias === 'bullish' ? 'call' : 'put');
+    const b = parseFloat(a.bid) || 0, k = parseFloat(a.ask) || 0;
+    const ed = String(a.expiration || '').slice(5).replace('-', '/');
+    window.CockpitProtect.setArmed({
+      ticker: chainTicker, option_symbol: a.symbol, strike: a.strike, expiry: a.expiration, direction: d,
+      label: `${chainTicker} ${ed} ${a.strike}${d === 'call' ? 'C' : 'P'}`,
+      mid: b > 0 && k > 0 ? optionMid(b, k) : null,
+    });
+  }
+
   function _patchQuoteLine() {
     const _fBid = armedContract.bid ?? 0;
     const _fAsk = armedContract.ask;
     const _fMid = _fBid > 0 ? optionMid(_fBid, _fAsk) : null;
+    _feedArmedToChart();
     const bidEl = document.getElementById('cqlBid');
     const midEl = document.getElementById('cqlMid');
     const askEl = document.getElementById('cqlAsk');

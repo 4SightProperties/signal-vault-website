@@ -1589,8 +1589,16 @@
     if (!wrap) return null;
     legendEl = document.createElement('div');
     legendEl.className = 'cc-legend';
-    legendEl.setAttribute('aria-hidden', 'true');
     wrap.appendChild(legendEl);
+    // "Option est." toggle (chart-protect.js estimates) — the only interactive bit of the legend
+    legendEl.addEventListener('click', _safe(e => {
+      const b = e.target.closest && e.target.closest('.cc-est-tg');
+      if (!b || !window.CockpitProtect) return;
+      e.preventDefault(); e.stopPropagation();
+      window.CockpitProtect.setEst(!window.CockpitProtect.estOn());
+      _renderLegend();
+    }, 'est toggle'));
+    legendEl.addEventListener('pointerdown', e => { if (e.target.closest && e.target.closest('.cc-est-tg')) e.stopPropagation(); });
     if (window.ResizeObserver) new ResizeObserver(_safe(_syncLegendBox, 'legend box')).observe(legendEl);
     return legendEl;
   }
@@ -1603,10 +1611,17 @@
     bg.legendBox = box;
     bg.requestUpdate();
   }
+  let legendHoverPx = null;          // crosshair price (y), for the option-estimate line
   function _onCrosshair(param) {
     const t = param && param.point && param.time != null ? param.time : null;
-    if (t === legendHover) return;
+    let px = null;
+    if (param && param.point && candles) {
+      const p = candles.coordinateToPrice(param.point.y);
+      px = p != null && Number.isFinite(p) ? Math.round(p * 100) / 100 : null;
+    }
+    if (t === legendHover && px === legendHoverPx) return;
     legendHover = t;
+    legendHoverPx = px;
     _renderLegend();
   }
   // Per-time lookups for the bars on screen; rebuilt when the bars or the payload change.
@@ -1675,7 +1690,21 @@
       if (fp && fp.t === b.t) v = fp.v;
       parts.push(v != null ? span('cc-lg-vwap', `VWAP ${f2(v)}`) : span('cc-lg-na', 'VWAP —'));
     }
-    el.innerHTML = parts.join('');
+    // option estimate at the crosshair price (latest close when not hovering) for the armed /
+    // held contract — chart-protect.js, same model as the projection grid; one line, no chart lines
+    let est = '';
+    const CP = window.CockpitProtect;
+    if (CP && CP.legendEst && !_isVix(ticker)) {
+      const at = legendHoverPx != null ? legendHoverPx : b.c;
+      const e = CP.legendEst(at);
+      if (e) {
+        est = `<div class="cc-lg-estrow">` +
+          (e.on && e.text ? `<span class="cc-lg-est" title="${_esc(e.title || '')}">${_esc(e.text)}</span>` : '') +
+          `<button type="button" class="cc-est-tg${e.on ? ' on' : ''}" aria-pressed="${e.on}" ` +
+          `title="Option value estimates on the chart (legend, stop / TP labels, strip)">Option est.</button></div>`;
+      }
+    }
+    el.innerHTML = parts.join('') + est;
     el.hidden = false;
     _syncLegendBox();
   }
@@ -2448,6 +2477,22 @@
     _lwc() { return chart && candles ? { chart, candles, host: _el('cockpitChart') } : null; },
     // chart-protect.js: ignore chart clicks for `ms` (a drag ends with a click on the pane).
     suppressClick(ms) { suppressClickUntil = Date.now() + (Number(ms) || 0); },
+    // Nearest chart level above / below the current price (/api/levels payload) — the strip's
+    // option-estimate fallback when /api/sr_levels has nothing for the ticker.
+    nearestLevels() {
+      const px = _currentPrice();
+      if (px == null || !levelsData || levelsData.ticker !== ticker || !Array.isArray(levelsData.levels)) return null;
+      let up = null, dn = null;
+      for (const l of levelsData.levels) {
+        const p = l && !l.stale ? _num(l.price) : null;
+        if (p == null || Math.abs(p - px) < 1e-9) continue;
+        if (p > px && (up == null || p < up)) up = p;
+        if (p < px && (dn == null || p > dn)) dn = p;
+      }
+      return { up, dn };
+    },
+    // chart-protect.js armed / held contract changed → the legend's estimate line follows
+    refreshLegend() { try { _renderLegend(); } catch (e) { console.warn('[chart] legend', e && e.message); } },
 
     // Read-only state snapshot for the dev harness regression check (dev/harness-check.js).
     _debug() {
