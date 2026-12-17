@@ -784,7 +784,7 @@
   </div>
   ${isClosingPending && !(window.FastExit && window.FastExit.isExiting(pos.position_id)) ? '<div class="pos-closing-pending-banner">Close pending — order placed, fill unconfirmed. GTC stop active.</div>' : ''}
   <div class="pos-contract">
-    $${pos.strike} · ${pos.expiry || ''} · ${pos.contracts_open}x · entry ${fmtPrice(pos.entry_price)}
+    $${pos.strike} · ${pos.expiry || ''} · ${pos.contracts_open}x · entry ${fmtPrice(pos.entry_price)}${pos.lots > 1 ? ` · <span class="pos-lot" title="Scale-in: lot ${pos.lot} of ${pos.lots} on this contract — its own bracket; Exit here closes this lot only">lot ${pos.lot}/${pos.lots}</span>` : ''}
   </div>
   ${isAdmin && window.FastExit ? window.FastExit.cardSlotHtml(pos) : ''}
   ${livePnlHtml}
@@ -4510,6 +4510,9 @@
       // Yours-mode price_moved choice pending: { liveAsk, typed }. Set by submit() on a
       // price_moved 409; consumed by the next OK ("Place at $Y") or Alt ("Rest at $X") click.
       let pendingYoursMove = null;
+      // Duplicate-position prompt (same ticker + direction already held): the admin chose "Add
+      // entry" — the retry carries ack_duplicate; the new entry gets its own position + bracket.
+      let dupAck = false;
       // Hide the secondary button unless the result explicitly asks for it.
       const _withAltDefault = r => (r && r.altLabel) ? r : { ...(r || {}), hideAlt: true };
 
@@ -4596,6 +4599,7 @@
               entry_mode:       cockpitEntryMode,
             };
             if (allowRest) body.allow_rest = true;   // server accepts only with entry_mode your_price
+            if (dupAck) body.ack_duplicate = true;   // admin confirmed: separate entry, own bracket
             // Always explicit — the server never has to infer "no bracket".
             body.exit_layer = effectiveExitLayer;
             if (ocoTpPayload !== undefined) {
@@ -4690,6 +4694,18 @@
               // Auto / Ask: prompt-only.
               setStatus(`${moved} Place at $${d.live.ask.toFixed(2)}?`, 'warn');
               return { okLabel: 'Confirm' };
+            }
+            if (err.status === 409 && d && d.code === 'duplicate_position' && d.can_ack) {
+              const held = (d.existing || []).map(x => `$${x.strike} ${x.expiry || ''} ×${x.contracts_open}`).join(', ');
+              dupAck = true;
+              setStatus(
+                (d.same_contract
+                  ? `You already hold this contract (${held}). Add it as a separate entry (scale-in)? `
+                  : `You already hold a ${dir} on ${chainTicker} (${held}). Add this as a separate position? `) +
+                'It gets its own bracket; the existing position is not changed.',
+                'warn',
+              );
+              return { okLabel: d.same_contract ? 'Add entry (scale-in)' : 'Add position' };
             }
             if (err.status === 409 && d && d.code === 'stale_quote') {
               await refreshArmedQuote();

@@ -17,7 +17,10 @@
 //   bot-held level     dim dotted line labelled "bot", read-only
 //   0DTE after 14:30   shaded ± band around the line
 // Broker-held lines (and bands) extend the price autoscale so they are never off-screen.
-// Stop red, TP green. With more than one position on the ticker the label names the contract.
+// Every line is keyed to its position (contract + lot) and labelled with strike + side first:
+// "630C Stop 692.50 · broker $0.64", "600P TP 681.20 …", scale-in lots "630C L2 Stop …". Calls: stop
+// red / TP green; puts: stop orange / TP teal (a put's stop sits ABOVE price, a call's below — both
+// render, autoscale and drag the same way: the premium ↔ stock map is per contract).
 //
 // Drag (admin, draggable legs): grab within 6 px of a line; the line follows the pointer and a
 // live label shows the locally computed premium (Black-Scholes with the server's σ / T) rounded
@@ -57,11 +60,15 @@
   const STYLE = {
     entry: '#60a5fa',
     drift: '#f59e0b',
-    stop: '#ef4444', tp: '#22c55e',
+    stop: '#ef4444', tp: '#22c55e',                       // calls
+    stopPut: '#f97316', tpPut: '#2dd4bf',                 // puts: distinct hue, same stop/TP meaning
     stopBot: 'rgba(239,68,68,0.55)', tpBot: 'rgba(34,197,94,0.55)',
+    stopBotPut: 'rgba(249,115,22,0.55)', tpBotPut: 'rgba(45,212,191,0.55)',
     stale: '#6b7280',
     bandStop: 'rgba(239,68,68,0.10)', bandTp: 'rgba(34,197,94,0.10)',
     bandEdgeStop: 'rgba(239,68,68,0.35)', bandEdgeTp: 'rgba(34,197,94,0.35)',
+    bandStopPut: 'rgba(249,115,22,0.10)', bandTpPut: 'rgba(45,212,191,0.10)',
+    bandEdgeStopPut: 'rgba(249,115,22,0.35)', bandEdgeTpPut: 'rgba(45,212,191,0.35)',
     drag: '#fbbf24',
   };
   const LS = { solid: 0, dotted: 1, dashed: 2 };
@@ -175,6 +182,13 @@
     return c.split(' ').slice(1).join(' ') || c;
   }
   const _f2 = v => (v == null ? '—' : Number(v).toFixed(2));
+  const _isPut = pos => String(pos.direction || '').toLowerCase() === 'put';
+  // "630C" / "600P" (+ " L2" for the 2nd lot of a scale-in) — leads every line label
+  function _sideTag(pos) {
+    let k = pos.side_label;
+    if (!k) { const last = String(pos.contract || '').split(' ').pop(); k = /\d[CP]$/.test(last) ? last : ''; }
+    return k + (pos.lots > 1 ? ' L' + pos.lot : '');
+  }
   function _pct(v, base) {
     if (v == null || !(base > 0)) return '';
     const x = (v / base - 1) * 100;
@@ -191,7 +205,8 @@
     const anchored = !dragging && leg.anchor_stock != null;
     const S = dragging ? stockOverride : _lineStock(leg);
     const warn = anchored && leg.drift && leg.drift.warn;
-    let t = (warn ? '⚠ ' : '') + (leg.source === 'bot' ? 'bot ' : '') + name
+    const tag = _sideTag(pos);
+    let t = (warn ? '⚠ ' : '') + (tag ? tag + ' ' : '') + (leg.source === 'bot' ? 'bot ' : '') + name
       + (anchored || dragging ? ' ' : ' ≈ ') + _f2(S);
     t += dragging ? ' · → ' + $(premOverride)
                   : ' · ' + (leg.source === 'broker' ? 'broker ' : '') + $(leg.premium);
@@ -206,16 +221,20 @@
     if (leg.band && stockOverride == null) {
       t += ' ±' + ((leg.band.hi - leg.band.lo) / 2).toFixed(2);
     }
-    if (multi) t += ' · ' + _short(pos);
+    if (multi && !tag) t += ' · ' + _short(pos);
     if (leg.reliability === 'stale' && stockOverride == null) t += ' · stale';
     return t;
   }
-  function _style(leg) {
+  function _style(leg, pos) {
     const isStop = leg.leg === 'stop';
+    const put = !!pos && _isPut(pos);
     const drift = leg.anchor_stock != null && leg.drift && leg.drift.warn;
-    if (leg.source === 'bot') return { color: isStop ? STYLE.stopBot : STYLE.tpBot, lineStyle: LS.dotted, lineWidth: 1 };
+    if (leg.source === 'bot') {
+      return { color: isStop ? (put ? STYLE.stopBotPut : STYLE.stopBot) : (put ? STYLE.tpBotPut : STYLE.tpBot),
+               lineStyle: LS.dotted, lineWidth: 1 };
+    }
     if (leg.reliability === 'stale') return { color: STYLE.stale, lineStyle: leg.iv_source === 'vendor_iv' ? LS.dashed : LS.solid, lineWidth: 1 };
-    const color = isStop ? STYLE.stop : STYLE.tp;
+    const color = isStop ? (put ? STYLE.stopPut : STYLE.stop) : (put ? STYLE.tpPut : STYLE.tp);
     return { color, lineStyle: leg.reliability === 'vendor_iv' ? LS.dashed : LS.solid,
              lineWidth: leg.draggable ? 2 : 1,
              axisLabelColor: drift ? STYLE.drift : color, axisLabelTextColor: drift ? '#111827' : '#ffffff' };
@@ -259,13 +278,13 @@
       if (pos.error) tags.push({ cls: 'cp-tag-err', text: _short(pos) + ' · orders unreadable', title: pos.error });
       for (const leg of pos.legs || []) {
         if (leg.est_stock == null) {
-          tags.push({ cls: 'cp-tag-' + leg.leg + (leg.source === 'bot' ? ' cp-tag-bot' : ''),
-                      text: (leg.source === 'bot' ? 'bot ' : '') + (leg.leg === 'stop' ? 'Stop ' : 'TP ') + $(leg.premium)
-                            + ' · premium only' + (multi ? ' · ' + _short(pos) : ''),
+          tags.push({ cls: 'cp-tag-' + leg.leg + (leg.source === 'bot' ? ' cp-tag-bot' : '') + (_isPut(pos) ? ' cp-tag-put' : ''),
+                      text: (_sideTag(pos) ? _sideTag(pos) + ' ' : '') + (leg.source === 'bot' ? 'bot ' : '')
+                            + (leg.leg === 'stop' ? 'Stop ' : 'TP ') + $(leg.premium) + ' · premium only',
                       title: leg.premium_only_reason || leg.not_draggable_reason || 'no stock-level mapping' });
           continue;
         }
-        const st = _style(leg);
+        const st = _style(leg, pos);
         const at = _lineStock(leg);
         const pl = candles.createPriceLine({
           price: at, color: st.color, lineWidth: st.lineWidth, lineStyle: st.lineStyle,
@@ -274,9 +293,10 @@
         });
         lines.push({ pl, leg, pos, price: at, series: candles, multi });
         if (leg.band) {
+          const P = _isPut(pos) ? 'Put' : '';
           bands.push({ lo: leg.band.lo, hi: leg.band.hi,
-                       fill: leg.leg === 'stop' ? STYLE.bandStop : STYLE.bandTp,
-                       edge: leg.leg === 'stop' ? STYLE.bandEdgeStop : STYLE.bandEdgeTp });
+                       fill: leg.leg === 'stop' ? STYLE['bandStop' + P] : STYLE['bandTp' + P],
+                       edge: leg.leg === 'stop' ? STYLE['bandEdgeStop' + P] : STYLE['bandEdgeTp' + P] });
         }
       }
     }
@@ -401,7 +421,7 @@
                         title: _title(l.leg, l.pos, l.multi, drag.price, rounded) });
     const lab = _labelEl();
     lab.hidden = false;
-    lab.innerHTML = `<b>${l.leg.leg === 'stop' ? 'Stop' : 'TP'} ≈ ${$(drag.price)}</b>`
+    lab.innerHTML = `<b>${_esc(_sideTag(l.pos))} ${l.leg.leg === 'stop' ? 'Stop' : 'TP'} ≈ ${$(drag.price)}</b>`
       + `<span>${$(l.leg.premium)} → ${rounded != null ? $(rounded) : '—'}`
       + (prem != null ? ` · now ≈ ${$(prem)}${_pct(prem, _num(l.pos.entry_price)) ? ' · ' + _pct(prem, _num(l.pos.entry_price)) : ''}` : '')
       + `</span>`
@@ -443,7 +463,7 @@
     if (!L || !L.host) return;
     const l = _hit(e);
     L.host.style.cursor = l ? 'ns-resize' : '';
-    L.host.title = l ? `Drag to move the ${l.leg.leg === 'stop' ? 'stop' : 'TP'} (≈ stock level; edits the broker order)` : '';
+    L.host.title = l ? `Drag to move the ${_sideTag(l.pos)} ${l.leg.leg === 'stop' ? 'stop' : 'TP'} (≈ stock level; edits that position's broker order only)` : '';
   }
 
   function _onKey(e) {
@@ -515,7 +535,8 @@
   async function _openModal(l, S) {
     const el = _modalEl();
     modal = { line: l, stock: S, preview: null, pending: true };
-    _el('cpModalTitle').textContent = `Move ${l.leg.leg === 'stop' ? 'Stop' : 'TP'} — ${l.pos.contract}`;
+    _el('cpModalTitle').textContent = `Move ${l.leg.leg === 'stop' ? 'Stop' : 'TP'} — ${l.pos.contract}` +
+      (l.pos.lots > 1 ? ` (lot ${l.pos.lot}/${l.pos.lots})` : '');
     _el('cpModalBody').innerHTML = _modalBody(l, null, S);
     _el('cpModalOk').disabled = true;
     _status('');

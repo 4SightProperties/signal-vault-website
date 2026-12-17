@@ -1,13 +1,16 @@
 // exit-keys.js — keyboard shortcuts for the cockpit fast exit (admin only).
 //
-//   Hold S   press-and-hold Exit for the strip's position (js/cockpit-strip.js): same hold duration
-//            and progress ring as the Exit button (ExitHold.beginExternal). Releasing S before the
+//   Hold S   press-and-hold Exit for the strip's SELECTED ROW (js/cockpit-strip.js): same hold duration
+//            and progress ring as the row's Exit button (ExitHold.beginExternal). Releasing S before the
 //            hold completes sends nothing. Key auto-repeat never starts a second hold. Completion
-//            sends one exit and toasts "Exiting QQQ 12/19 630C ×1".
-//   B        Fill now (straight to the bid) — only while an exit is working for that position.
-//   Esc      Cancel the working exit (original protection restored) — only while one is working,
-//            and only when no other Esc owner is active (see CONFLICTS).
-// Target: the position selected in the strip (the chart's ticker). None → the keys do nothing.
+//            sends one exit per lot of that contract (one for a plain position) and toasts the exact
+//            contract: "Exiting QQQ 12/19 630C ×1" / "Exiting QQQ 12/19 630C ×2 (2 lots)".
+//   B        Fill now (straight to the bid) — every working exit of that row.
+//   Esc      Cancel the row's working exit(s) (original protection restored) — only while one is
+//            working, and only when no other Esc owner is active (see CONFLICTS).
+// Target: the row selected in the strip (click a row to select it; ‹ the chart's ticker). Other rows
+// and other tickers are never touched. "Exit all <ticker>" has no key — it is the strip's total-line
+// button (same hold). None selected → the keys do nothing.
 // Ignored while focus is in an input / textarea / select / contenteditable, with Ctrl / Cmd / Alt,
 // or while a modal / popover is open.
 //
@@ -45,20 +48,22 @@
     if ((snap && snap.ev === e && snap.overlay) || overlayOpen()) return true;
     return !deps.cockpitVisible();
   }
+  // {key, pids, label} of the strip's selected row (every lot of one contract)
   function target() {
+    const g = window.CockpitStrip && window.CockpitStrip.selectedGroup ? window.CockpitStrip.selectedGroup() : null;
+    if (g && g.pids.length) return g;
     const p = window.CockpitProtect.selected();
-    return p && (p.state === 'open' || p.state === 'closing_pending') ? p : null;
+    return p && (p.state === 'open' || p.state === 'closing_pending')
+      ? { key: p.option_symbol, pids: [p.position_id], label: `${p.contract} ×${p.qty != null ? p.qty : '?'}` } : null;
   }
-  function holdButton(pid) {
-    const sel = `.fx-slot[data-fx-pid="${CSS.escape(pid)}"] [data-fx-act="exit"]`;
+  function holdButton(t) {
+    const sel = t.pids.length === 1 ? `.fx-slot[data-fx-pid="${CSS.escape(t.pids[0])}"] [data-fx-act="exit"]` : null;
     const cands = [window.CockpitStrip && window.CockpitStrip.exitButton(),
-      document.querySelector('#fxSticky ' + sel), document.querySelector('.pos-card ' + sel)];
+      sel && document.querySelector('#fxSticky ' + sel), sel && document.querySelector('.pos-card ' + sel)];
     return cands.find(b => b && !b.disabled && b.getClientRects().length > 0) || null;
   }
-  function label(p) {
-    const qty = p.qty != null ? p.qty : '?';
-    return `${p.contract} ×${qty}`;
-  }
+  const label = t => t.label;
+  const samePids = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
   function toast(msg, kind) { if (window.CockpitToast) window.CockpitToast(msg, kind); }
   function escOwnedNow() {
     const b = document.body.classList;
@@ -90,38 +95,40 @@
     if (e.defaultPrevented || ignored(e)) return;
     const p = target();
     if (!p) return;
-    const pid = p.position_id, FX = window.FastExit;
+    const pids = p.pids, FX = window.FastExit;
     if (isS) {
-      if (holdPid != null || !FX.canStart(pid)) return;
-      const btn = holdButton(pid);
+      if (holdPid != null || !FX.canStartAny(pids)) return;
+      const btn = holdButton(p);
       if (!btn) return;
       const what = label(p);
       const ok = window.ExitHold.beginExternal(btn, {
         onComplete: () => {
           holdPid = null;
-          // the position may have changed under the hold — only exit what the hold started on
+          // the selection may have changed under the hold — only exit what the hold started on
           const now = target();
-          if (!now || now.position_id !== pid || !FX.canStart(pid)) return;
-          FX.start(pid);
+          if (!now || !samePids(now.pids, pids) || !FX.canStartAny(pids)) return;
+          if (pids.length > 1) FX.startMany(pids, what); else FX.start(pids[0]);
           toast('Exiting ' + what, 'info');
         },
       });
-      if (ok) { holdPid = pid; e.preventDefault(); }
+      if (ok) { holdPid = pids.join(','); e.preventDefault(); }
       return;
     }
     if (e.repeat) return;
     if (isB) {
-      if (!FX.canFillNow(pid)) return;
+      const go = pids.filter(FX.canFillNow);
+      if (!go.length) return;
       e.preventDefault();
-      FX.fillNow(pid);
+      go.forEach(FX.fillNow);
       toast('Fill now — ' + label(p) + ' to the bid', 'info');
       return;
     }
     // Escape
-    if (!FX.canCancel(pid) || escOwnedElsewhere(e)) return;
+    const go = pids.filter(FX.canCancel);
+    if (!go.length || escOwnedElsewhere(e)) return;
     e.preventDefault();
     e.stopPropagation();
-    FX.cancel(pid);
+    go.forEach(FX.cancel);
     toast('Exit cancelled — restoring protection on ' + label(p), 'info');
   }
 

@@ -12,8 +12,13 @@
 // filled", "Fill now" (one click: straight to the bid) and "Cancel" (one click: original
 // protection back).
 //
+// Group slots (`.fx-slot[data-fx-group="pid1,pid2"]`): one hold → one exit PER position (each on its
+// own orders, its own qty): every lot of a scale-in contract (strip row default) or "Exit all
+// <ticker>". Live status sums the group; Fill now / Cancel act on every working exit in it.
+//
 // Data   GET  /api/trading/fast-exit/status   1 s while an exit works, 15 s otherwise
 //        POST /api/trading/fast-exit/start | fill-now | cancel   {position_id}
+//        POST /api/trading/fast-exit/start-many                  {position_ids}
 (() => {
   'use strict';
 
@@ -88,14 +93,60 @@
     return null;
   }
 
+  // ── groups ─────────────────────────────────────────────────────────────────
+  const groupKey = pids => 'g:' + pids.join(',');
+  function slotPids(el) {
+    const g = el.dataset.fxGroup;
+    return g ? g.split(',').filter(Boolean) : [el.dataset.fxPid];
+  }
+  const anyActive = pids => pids.some(active);
+  const canStartAny = pids => deps.isAdmin() && !pids.some(p => pending.has(p) || active(p)) &&
+    pids.some(canStart);
+  const canFillAny = pids => pids.some(canFillNow);
+  const canCancelAny = pids => pids.some(canCancelExit);
+  function groupInner(pids, kind, label, text, sKey) {
+    const kb = kind === 'strip';
+    const hint = k => (kb ? ` <kbd class="fx-kbd">${k}</kbd>` : '');
+    const lbl = label ? `<span class="fx-lbl">${esc(label)}</span>` : '';
+    const busy = pids.some(p => pending.has(p));
+    const err = localErr.get(groupKey(pids));
+    const xs = pids.map(p => exits.get(p)).filter(Boolean);
+    if (anyActive(pids)) {
+      const live = xs.filter(x => !TERMINAL.has(x.status));
+      const filled = xs.reduce((a, x) => a + (x.filled || 0), 0);
+      const qty = xs.reduce((a, x) => a + (x.qty || 0), 0);
+      const st = live.length === 1 ? statusLine(live[0])
+        : `${live.length} exits working · ${filled}/${qty} filled`;
+      return `<div class="fx-live fx-live--pill" role="status" aria-live="polite">${lbl}` +
+        `<span class="fx-st">${esc(st)}</span><span class="fx-acts">` +
+        `<button type="button" class="fx-btn fx-fill" data-fx-act="fill"${canFillAny(pids) && !busy ? '' : ' disabled'}` +
+        ` title="Move every working sell in this group straight to its bid${kb ? ' (B)' : ''}">Fill now${hint('B')}</button>` +
+        `<button type="button" class="fx-btn fx-cancel" data-fx-act="cancel"${canCancelAny(pids) && !busy ? '' : ' disabled'}` +
+        ` title="Stop every exit in this group and put the original protection back${kb ? ' (Esc)' : ''}">Cancel${hint('Esc')}</button>` +
+        `</span></div>`;
+    }
+    const done = xs.filter(x => recentDone(x.position_id));
+    const doneHtml = done.length ? `<span class="fx-done${done.some(x => BAD.has(x.status)) ? ' fx-done--bad' : done.every(x => x.status === 'filled') ? ' fx-done--ok' : ''}">` +
+      esc(done.length === 1 ? statusLine(done[0]) : `${done.filter(x => x.status === 'filled').length}/${done.length} exits filled`) + '</span>' : '';
+    const errHtml = err && Date.now() - err.at < SHOW_DONE_MS ? `<span class="fx-err">${esc(err.msg)}</span>` : '';
+    const can = canStartAny(pids);
+    if (!can && !busy && done.length && done.every(x => x.status === 'filled')) return doneHtml;
+    const t = busy ? 'Starting…' : (text || 'Hold to exit all');
+    return `<div class="fx-idle">${lbl}` +
+      `<button type="button" class="fx-exit-btn fx-exit-btn--${kind} fx-exit-btn--group" data-fx-act="exit"${can && !busy ? '' : ' disabled'}` +
+      ` aria-label="Press and hold to ${esc(t.replace(/^Hold to /i, '').toLowerCase())} (${pids.length} positions)"` +
+      ` title="${esc(can ? 'Press and hold ' + window.ExitHold.getHoldMs() + ' ms: one exit per position (' + pids.length + '), each sells its own contracts at the mid and walks to the bid' : 'Exit unavailable — nothing startable in this group')}">` +
+      `${esc(t)}${busy || !sKey ? '' : hint('Hold S')}</button>${doneHtml}${errHtml}</div>`;
+  }
+
   // ── slot HTML ──────────────────────────────────────────────────────────────
-  function slotInner(pid, kind, label) {
+  function slotInner(pid, kind, label, noKbd) {
     const pos = (deps.getPositions() || []).find(p => p.position_id === pid);
     const x = exits.get(pid);
     const busy = pending.has(pid);
     const err = localErr.get(pid);
     const lbl = label ? `<span class="fx-lbl">${esc(label)}</span>` : '';
-    const kb = kind === 'strip';
+    const kb = kind === 'strip' && !noKbd;
     const hint = k => (kb ? ` <kbd class="fx-kbd">${k}</kbd>` : '');
     if (x && active(pid)) {
       const canFill = canFillNow(pid);
@@ -132,22 +183,36 @@
     if (!el || !deps.isAdmin()) { if (el) el.innerHTML = ''; return; }
     const holding = el.querySelector('.fx-holding');
     if (holding) return;                                  // never replace a button under the finger
-    const pid = el.dataset.fxPid, kind = el.dataset.fxKind || 'card';
-    el.innerHTML = slotInner(pid, kind, el.dataset.fxLabel || '');
-    el.classList.toggle('fx-slot--active', active(pid));
+    const kind = el.dataset.fxKind || 'card';
+    if (el.dataset.fxGroup) {
+      const pids = slotPids(el);
+      el.innerHTML = groupInner(pids, kind, el.dataset.fxLabel || '', el.dataset.fxText || '',
+        kind === 'strip' && el.dataset.fxKbd !== '0');
+      el.classList.toggle('fx-slot--active', anyActive(pids));
+    } else {
+      const pid = el.dataset.fxPid;
+      el.innerHTML = slotInner(pid, kind, el.dataset.fxLabel || '', el.dataset.fxKbd === '0');
+      el.classList.toggle('fx-slot--active', active(pid));
+    }
     wireSlot(el);
   }
 
   function wireSlot(el) {
-    const pid = el.dataset.fxPid;
+    const group = !!el.dataset.fxGroup;
+    const pids = slotPids(el), pid = pids[0];
     const btn = el.querySelector('[data-fx-act="exit"]');
-    if (btn && !btn.disabled) window.ExitHold.attach(btn, { onComplete: () => start(pid) });
+    if (btn && !btn.disabled) {
+      window.ExitHold.attach(btn, { onComplete: () => {
+        if (group) { startMany(pids, el.dataset.fxToast || ''); } else start(pid);
+      } });
+    }
     for (const b of el.querySelectorAll('[data-fx-act="fill"], [data-fx-act="cancel"]')) {
       b.addEventListener('pointerdown', e => e.stopPropagation());
       b.addEventListener('click', e => {
         e.preventDefault(); e.stopPropagation();
         if (b.disabled) return;
-        if (b.dataset.fxAct === 'fill') fillNow(pid); else cancel(pid);
+        if (b.dataset.fxAct === 'fill') pids.filter(canFillNow).forEach(fillNow);
+        else pids.filter(canCancelExit).forEach(cancel);
       });
     }
   }
@@ -171,7 +236,8 @@
     if (bar.dataset.sig !== sig) {
       bar.dataset.sig = sig;
       bar.innerHTML = list.map(p => {
-        const label = multi ? `${p.strike}${(p.direction || '').includes('put') ? 'P' : 'C'} ${String(p.expiry || '').slice(5).replace('-', '/')}` : '';
+        const label = multi ? `${p.strike}${(p.direction || '').includes('put') ? 'P' : 'C'} ${String(p.expiry || '').slice(5).replace('-', '/')}` +
+          (p.lots > 1 ? ` · lot ${p.lot}/${p.lots}` : '') : '';
         return `<div class="fx-row"><span class="fx-row-tk">${esc(p.ticker)} ${esc(p.contracts_open)}×</span>` +
           `<div class="fx-slot" data-fx-kind="sticky" data-fx-pid="${esc(p.position_id)}" data-fx-label="${esc(label)}"></div></div>`;
       }).join('');
@@ -213,6 +279,36 @@
       schedule(0);
     }
   }
+  // One hold → one exit per position. Refusals come back per position (the rest still start).
+  async function startMany(pids, what) {
+    pids = (pids || []).filter(p => canStart(p));
+    if (!pids.length) return;
+    if (pids.length === 1) return start(pids[0]);
+    const gk = groupKey(pids);
+    pids.forEach(p => { pending.add(p); localErr.delete(p); });
+    localErr.delete(gk);
+    refreshAll();
+    try {
+      const r = await deps.apiPost('/api/trading/fast-exit/start-many', { position_ids: pids });
+      for (const x of (r && r.exits) || []) exits.set(x.position_id, x);
+      const refused = (r && r.refused) || [];
+      for (const f of refused) localErr.set(f.position_id, { msg: 'Exit not started — ' + f.code + ': ' + f.detail, at: Date.now() });
+      if (refused.length) {
+        const msg = `${refused.length} of ${pids.length} not started — ` + refused.map(f => f.detail).join('; ');
+        localErr.set(gk, { msg, at: Date.now() });
+        if (deps.toast) deps.toast((what ? what + ': ' : '') + msg, 'error');
+      }
+    } catch (e) {
+      localErr.set(gk, { msg: 'Exit not started — ' + errText(e), at: Date.now() });
+      console.warn(TAG, 'start-many failed', e);
+      if (deps.toast) deps.toast('Exit not started — ' + errText(e), 'error');
+    } finally {
+      pids.forEach(p => pending.delete(p));
+      refreshAll();
+      schedule(0);
+    }
+  }
+
   async function act(pid, path) {
     if (pending.has(pid)) return;
     pending.add(pid);
@@ -296,13 +392,16 @@
     },
     // Card slot (dashboard.js renderPositions). Empty for non-admins.
     cardSlotHtml(pos) {
-      return `<div class="fx-slot" data-fx-kind="card" data-fx-pid="${esc(pos.position_id)}"></div>`;
+      // scale-in: the card's exit is PER LOT (the strip row exits every lot of the contract)
+      const lbl = pos.lots > 1 ? ` data-fx-label="lot ${esc(pos.lot)}/${esc(pos.lots)}"` : '';
+      return `<div class="fx-slot" data-fx-kind="card" data-fx-pid="${esc(pos.position_id)}"${lbl}></div>`;
     },
     fill: fillSlot,
     refresh: refreshAll,
     isExiting: active,
     // keyboard shortcuts (js/exit-keys.js): same requests as the buttons
     start, fillNow, cancel, canStart, canFillNow, canCancel: canCancelExit,
+    startMany, canStartAny, canFillAny, canCancelAny, anyActive,
     isPending: pid => pending.has(pid),
     snapshot: pid => exits.get(pid) || null,
     _debug: () => ({ exits: [...exits.values()], pending: [...pending] }),
