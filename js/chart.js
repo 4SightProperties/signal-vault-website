@@ -4,7 +4,10 @@
 //   GET /api/bars?ticker=&tf=10m|1h|1d[&ext=1]&basis=rth|ext|23h  candles, forming bar, clouds (aligned to
 //       bars), clouds_provisional (forming bar only), 10m mtf (stepped 1h 5/12 + 34/50,
 //       forming + provisional), session_breaks, pre (premarket 5m, ext=1 — aggregated to
-//       10m client-side so premarket spacing matches the session bars)
+//       10m client-side so premarket spacing matches the session bars), clouds_pre (ext=1: clouds for
+//       those premarket bins — RTH basis: prior session's 16:00-bar values carried flat, dimmed +
+//       dashed, tagged "prior close"; Ext / 23h basis: real basis EMAs, dimmed + dashed. The RTH
+//       cloud points are unchanged and never bridge across the premarket bins)
 //       vwap / vwap_forming / vwap_live (10m + 1h): session VWAP anchored 04:00 ET
 //       (premarket always in the sum), drawn as a curve — one line per session, no joins,
 //       axis tag at the latest value; Levels ▸ VWAP toggles it. The live stream bar
@@ -145,6 +148,10 @@
       '34_50': { up: 'rgba(59,130,246,0.12)', down: 'rgba(245,176,65,0.13)', edgeWidth: 0,
                  sw: ['#3b82f6', '#f5b041'] },
       provisionalAlpha: 0.55,                   // forming-bar cloud segment
+      // premarket bins (payload.clouds_pre): same colours, dimmed fill + dashed edges.
+      // RTH basis = prior session's 16:00-bar values carried flat ("prior close" tag);
+      // Ext / 23h basis = real basis EMAs (the amber "not signal basis" note covers them).
+      pre: { alpha: 0.5, edgeAlpha: 0.55, dash: [3, 3], label: 'rgba(148,163,184,0.85)' },
     },
     mtf: {                                      // stepped 1h clouds on 10m: faint fill + 1px edges
       '5_12':  { up: 'rgba(34,197,94,0.035)', down: 'rgba(239,68,68,0.035)',
@@ -263,7 +270,9 @@
   let chart = null, candles = null, bg = null;
   let vwapSeries = [];
   const dbg = { renders: 0, candleSetData: 0, fits: 0 };   // read by dev/harness-check.js only         // line-series pool, one per session segment (no joins)
-  const bands = {};            // name -> series (8_9, 5_12, 34_50, mtf_5_12, mtf_34_50, mtfp_5_12, mtfp_34_50)
+  const bands = {};            // name -> series (8_9, 5_12, 34_50, mtf_5_12, mtf_34_50, mtfp_5_12, mtfp_34_50,
+                               //                 pre_8_9, pre_5_12, pre_34_50 — premarket bins, clouds_pre)
+  const preViews = {};         // name -> BandView of pre_<name> (its .label is set per render)
 
   // ── helpers ─────────────────────────────────────────────────────────────────
   function _esc(s) {
@@ -282,6 +291,12 @@
   function _rgba(hex, a) {
     const n = parseInt(String(hex).slice(1), 16);
     return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+  }
+  // Premarket cloud style: the 10m cloud's colours, dimmed fill (STYLE.clouds.pre.alpha) + dashed edges.
+  function _preStyle(name) {
+    const c = STYLE.clouds[name], p = STYLE.clouds.pre;
+    return { up: c.up, down: c.down, upEdge: _rgba(c.sw[0], p.edgeAlpha), downEdge: _rgba(c.sw[1], p.edgeAlpha),
+             edgeWidth: 1, dash: p.dash, alpha: p.alpha };
   }
   // '#rrggbb' mixed toward '#rrggbb' by t (0 → a, 1 → b), as an opaque hex
   function _mix(a, b, t) {
@@ -499,15 +514,18 @@
     _fill(ctx, d, from, to, pc) {
       const st = this._style;
       ctx.lineWidth = st.edgeWidth || 1;
-      let prev = null;
+      ctx.setLineDash(st.dash || []);
+      let prev = null, first = null;
       for (let i = from; i < to; i++) {
         const bar = d.bars[i], od = bar.originalData;
         const ya = od.a == null ? null : pc(od.a), yb = od.b == null ? null : pc(od.b);
         if (ya == null || yb == null) { prev = null; continue; }
+        if (od.brk) prev = null;                  // premarket bins drawn between: no join across them
+        if (!first) first = { x: bar.x, y: Math.min(ya, yb) };
         const up = od.a >= od.b;
         ctx.fillStyle   = up ? st.up : st.down;
         ctx.strokeStyle = up ? st.upEdge : st.downEdge;
-        ctx.globalAlpha = od.p ? STYLE.clouds.provisionalAlpha : 1;
+        ctx.globalAlpha = (od.p ? STYLE.clouds.provisionalAlpha : 1) * (st.alpha || 1);
         if (prev) {
           ctx.beginPath();
           ctx.moveTo(prev.x, prev.ya); ctx.lineTo(bar.x, ya);
@@ -524,6 +542,14 @@
           ctx.fillRect(bar.x - w / 2, Math.min(ya, yb), w, Math.abs(ya - yb) || 1);
         }
         prev = { x: bar.x, ya, yb };
+      }
+      if (this.label && first) {                  // e.g. "prior close" over the premarket band's start
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+        ctx.font = '10px system-ui, -apple-system, sans-serif';
+        ctx.textBaseline = 'bottom';
+        ctx.fillStyle = STYLE.clouds.pre.label;
+        ctx.fillText(this.label, first.x + 2, first.y - 3);
       }
     }
     _outline(ctx, d, from, to, pc) {
@@ -910,6 +936,8 @@
     }
     for (const name of ['34_50', '8_9', '5_12']) {          // strongest drawn last (on top)
       bands[name] = chart.addCustomSeries(new BandView(STYLE.clouds[name], 'fill'), quiet);
+      preViews[name] = new BandView(_preStyle(name), 'fill');
+      bands['pre_' + name] = chart.addCustomSeries(preViews[name], quiet);
     }
     candles = chart.addSeries(LWC.CandlestickSeries, {
       // LWC draws wicks 1 CSS px wide (not configurable): a lighter wick colour reads thinner.
@@ -1368,7 +1396,13 @@
 
     const clouds = payload.clouds || {};
     const prov = payload.clouds_provisional || {};
-    for (const name of ['8_9', '5_12', '34_50']) {
+    // Premarket bins on screen (today's pre bins + a live premarket forming bin) and their
+    // clouds_pre points. prior_close: the one flat value on every bin (the live bin too).
+    const cpre = pre.length && payload.clouds_pre && typeof payload.clouds_pre === 'object' ? payload.clouds_pre : null;
+    const preT = cpre ? all.filter(b => b.t >= pre[0].t && !_inSession(b.t * 1000)).map(b => b.t) : [];
+    const preEnd = preT.length ? preT[preT.length - 1] : null;
+    let labelled = false;
+    for (const name of ['5_12', '34_50', '8_9']) {          // "prior close" tag on the first one drawn
       const on = overlays['c' + name];
       let data = [];
       if (on && Array.isArray(clouds[name])) {
@@ -1378,7 +1412,25 @@
           data.push({ time: pp.t, a: _num(pp.a), b: _num(pp.b), p: true });
         }
       }
+      let pdata = [];
+      if (on && cpre && Array.isArray(cpre[name]) && cpre[name].length) {
+        const m = new Map(cpre[name].map(p => [p.t, p]));
+        const flat = cpre.mode === 'prior_close' ? cpre[name][cpre[name].length - 1] : null;
+        for (const t of preT) {
+          const p = m.get(t) || flat;
+          if (p) pdata.push({ time: t, a: _num(p.a), b: _num(p.b), p: cpre.mode !== 'prior_close' && !!p.p });
+        }
+        if (pdata.length) {                                 // RTH band: don't bridge across the premarket bins
+          const k = data.findIndex(d => d.time > preEnd);
+          if (k > 0) data[k] = { ...data[k], brk: true };
+        }
+      }
+      const lbl = !labelled && pdata.length && cpre.mode === 'prior_close';
+      if (lbl) labelled = true;
+      preViews[name].label = lbl ? 'prior close' : null;
       bands[name].setData(data);
+      // only touch the premarket series when it has or had points (keeps the time scale quiet)
+      if (pdata.length || bands['pre_' + name].data().length) bands['pre_' + name].setData(pdata);
     }
 
     const mtf = payload.mtf;
@@ -1569,6 +1621,16 @@
       if (Array.isArray(arr)) for (const p of arr) if (p) m.set(p.t, p);
       const pp = payload && payload.clouds_provisional && payload.clouds_provisional[name];
       if (pp && !m.has(pp.t)) m.set(pp.t, pp);
+      // premarket bins: clouds_pre (prior_close → the flat value on every premarket bar shown)
+      const cp = payload && payload.clouds_pre, ca = cp && Array.isArray(cp[name]) ? cp[name] : null;
+      if (ca && ca.length) {
+        const pc = cp.mode === 'prior_close';
+        for (const p of ca) if (p && !m.has(p.t)) m.set(p.t, { ...p, pc });
+        if (pc) {
+          const f = ca[ca.length - 1];
+          for (const b of lastAll) if (b.t >= ca[0].t && !_inSession(b.t * 1000) && !m.has(b.t)) m.set(b.t, { ...f, t: b.t, pc });
+        }
+      }
       return m;
     };
     const vw = new Map();
@@ -1604,6 +1666,8 @@
       return span(`cc-lg-c cc-lg-${a >= c ? 'up' : 'dn'}`, `${lbl} ${f2(a)}/${f2(c)}`);
     };
     parts.push(cl('5/12', L.c512), cl('34/50', L.c3450));
+    const pcp = L.c512.get(b.t) || L.c3450.get(b.t);
+    if (pcp && pcp.pc) parts.push(span('cc-lg-na', 'clouds: prior close'));
     if (tf !== '1d' && !_isVix(ticker)) {
       let v = L.vw.get(b.t);
       const fp = _vwapFormingPoint(_effectiveForming());
@@ -2391,7 +2455,12 @@
                vwapSegs: vwapSeries.filter(x => x.data().length).length,
                vwapLast: (() => { const v = vwapSeries.filter(x => x.data().length); if (!v.length) return null;
                                   const d = v[v.length - 1].data(); return d[d.length - 1]; })(),
-               ext: !!overlays.ext, basis, tags: bg ? bg.lastTags : [] };
+               ext: !!overlays.ext, basis, tags: bg ? bg.lastTags : [],
+               clouds: Object.fromEntries(['8_9', '5_12', '34_50'].map(n => [n, {
+                 rth: bands[n] ? bands[n].data() : [], pre: bands['pre_' + n] ? bands['pre_' + n].data() : [],
+                 label: preViews[n] ? preViews[n].label : null }])),
+               payloadCloudsPre: payload ? payload.clouds_pre || null : null,
+               basisState: payload ? payload.basis_state || null : null };
     },
 
     // Full-chart mode change (Batch 1b): call BEFORE the layout changes. Snapshots how many

@@ -3821,7 +3821,10 @@
     {
       const _sel = document.getElementById('cockpitExitLayerSelect');
       if (_sel) _sel.value = cockpitExitLayer;
-      _updateBrokerBotCols(cockpitExitLayer);
+      // _updateBrokerBotCols(cockpitExitLayer) runs further down, after the OCO-panel `let`s
+      // (_ocoTpStash, _ocoLvlStash, _ocoPanelDirty) are declared. Calling it here hit their
+      // temporal dead zone for oco_bracket (ReferenceError) and aborted armContract before
+      // the Open Position click handler was attached — every entry after the first did nothing.
     }
     _tif             = 'day';
     _maxSlipPct      = ENTRY_MAX_SLIP_DEFAULT_PCT;
@@ -4208,6 +4211,9 @@
       if (_ocoPanelDirty) { _setOcoDirty(); _updateOcoRepriceNote(); return; }
       _updateBrokerBotCols('oco_bracket');
     };
+    // Sticky exit layer (restored above) — render its broker/bot readout now that every
+    // OCO-panel binding is initialised. Must stay before the Open Position handler is wired.
+    _updateBrokerBotCols(cockpitExitLayer);
 
     // Target override apply
     document.getElementById('cockpitApplyTarget').addEventListener('click', () => {
