@@ -249,6 +249,7 @@
   let loadSeq = 0;             // bumps on every /api/bars request — only the newest one renders
   let viewToken = 0;           // bumps on every ticker / tf change — responses for an older view are dropped
   let tickerToken = 0;         // bumps on every ticker change — guards /api/levels (tf-independent)
+  let tickerAbort = null;      // AbortController: a ticker change cancels the old ticker's bars / levels
   let viewFresh = true;        // next render of this view: re-enable autoscale, fit, jump to latest bar
   let subscribed = null;       // ticker subscribed over ws
   let streamFlag = null;       // bars_subscribed.stream for `subscribed`
@@ -2060,7 +2061,8 @@
     const bs = _isVix(t) ? '' : `&basis=${encodeURIComponent(basis)}`;
     const want = basis;
     try {
-      const data = await deps.apiFetch(`/api/bars?ticker=${encodeURIComponent(t)}&tf=${f}${ext}${bs}`);
+      const data = await deps.apiFetch(`/api/bars?ticker=${encodeURIComponent(t)}&tf=${f}${ext}${bs}`,
+        { signal: tickerAbort ? tickerAbort.signal : undefined, priority: 'high' });
       if (tok !== viewToken || seq !== loadSeq || t !== ticker || f !== tf) return;   // superseded
       if (!_isVix(t) && want !== basis) return;                                     // basis changed meanwhile
       if (!data || !Array.isArray(data.bars)) {
@@ -2078,6 +2080,7 @@
       _render(keepRange);
       _loadVix();
     } catch (e) {
+      if (e && e.name === 'AbortError') return;                                   // ticker changed
       console.warn(TAG, '/api/bars failed for', t, f, e.message || e);
       if (tok === viewToken && seq === loadSeq && !payload) _msg('Bars unavailable');
     } finally {
@@ -2090,7 +2093,8 @@
     if (!force && levelsFor === ticker && Date.now() - levelsTs < LEVELS_TTL_MS - 2000) return;
     const t = ticker, tok = tickerToken;
     try {
-      const d = await deps.apiFetch('/api/levels?ticker=' + encodeURIComponent(t));
+      const d = await deps.apiFetch('/api/levels?ticker=' + encodeURIComponent(t),
+        { signal: tickerAbort ? tickerAbort.signal : undefined });
       if (tok !== tickerToken || t !== ticker) return;                            // superseded
       if (!d || !Array.isArray(d.levels)) { console.warn(TAG, 'unexpected /api/levels payload for', t); return; }
       levelsData = d; levelsFor = t; levelsTs = Date.now();
@@ -2099,6 +2103,7 @@
       _renderStatus();
       _notifyLevels();
     } catch (e) {
+      if (e && e.name === 'AbortError') return;                                   // ticker changed
       console.warn(TAG, '/api/levels failed for', t, e.message || e);
     }
   }
@@ -2410,6 +2415,8 @@
       if (next === ticker) return;
       ticker = next;
       tickerToken++;
+      if (tickerAbort) tickerAbort.abort();      // old ticker's bars / levels: free the sockets
+      tickerAbort = new AbortController();
       levelsData = null; levelsFor = null;
       lastFormingMsg = 0;
       _ensureChart();

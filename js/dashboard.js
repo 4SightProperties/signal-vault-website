@@ -163,8 +163,19 @@
   const ENTRY_QUOTE_MAX_AGE_S      = 20; // mirrors trading.py ENTRY_QUOTE_MAX_AGE_S
   let _maxSlipPct          = ENTRY_MAX_SLIP_DEFAULT_PCT; // ticket-adjustable; reset on re-arm
   let srLevelsCache        = null;  // /api/sr_levels result for focused ticker
+  // /api/sr_levels was re-fetched on every renderLevels (each 10 s watchlist poll and each
+  // 30 s armed refresh). Its daily / 10m / 1h sources are already cached 60 s server-side,
+  // so the response is reused for SR_LEVELS_TTL_MS — except that it is fetched again at
+  // once when the price leaves the bracket the response was computed for (nearest
+  // overhead / underfoot swing, round above / below) or prints a new day high / low, the
+  // only fields that move with price between server refreshes.
+  const SR_LEVELS_TTL_MS = 60_000;
+  let _srLevelsMemo = null;           // {ticker, at, data}
   let chainArmedCloudLevels = null; // five cloud SR edges frozen at arm (direction-appropriate)
-  let focusGexCache        = null;  // /api/gex result for focused ticker (admin)
+  let focusGexCache        = null;
+  let focusAbort           = null;  // AbortController for the focused ticker's side requests
+  let chainSeq             = 0;     // bumps on every chain (re)load — only the newest renders
+  let chainAbort           = null;  // AbortController for the in-flight expirations / chain fetch  // /api/gex result for focused ticker (admin)
   // Analytics GEX FLIP cell: flip from /api/levels (same value the chart draws) +
   // admin/elite terrain line from /api/gex. Two async sources → one renderer.
   let _gexCell = { levelsLoaded: false, lv: null, terrain: null };
@@ -369,11 +380,16 @@
     return { Authorization: 'Bearer ' + authToken };
   }
 
+  // opts may carry { signal, priority }: the cockpit aborts a superseded ticker's requests
+  // (AbortError → callers drop it silently) and hints the browser's queue (high for chart /
+  // chain, low for the side panels) — api.the-signalvault.com is HTTP/1.1, 6 sockets.
   async function apiFetch(path, opts) {
     const res = await fetch(API + path, { headers: authHeaders(), ...opts });
     if (!res.ok) throw Object.assign(new Error(res.status + ' ' + path), { status: res.status });
     return res.json();
   }
+
+  function _isAbort(e) { return !!e && (e.name === 'AbortError' || e.code === 20); }
 
   async function apiPost(path, body) {
     const res = await fetch(API + path, {
@@ -1823,6 +1839,10 @@
       if (card && card.dataset.ticker) focusOn(card.dataset.ticker, card.dataset.setup || null);
     });
 
+    // Hover prefetch: warm the server caches a click on this row will read.
+    _bindHoverPrefetch(document.getElementById('watchlistBody'), '.wl-row[data-ticker]');
+    _bindHoverPrefetch(document.getElementById('signalsBody'),   '.sig-card[data-ticker]');
+
     // Chain bias / expiry selector changes
     document.getElementById('chainBias').addEventListener('change', () => {
       _updateDirectionWarning();
@@ -1853,6 +1873,49 @@
     }
   }
 
+  // ── Hover prefetch ─────────────────────────────────────────────────────────
+  // Resting the pointer on a watchlist row / signal card / Signals-table row for
+  // PREFETCH_HOVER_MS fires /api/levels (+ /api/chain/expirations for Elite / admin) at low
+  // priority. Responses are discarded: the point is the server side — /api/levels pulls the
+  // ticker's 45-day 5m history + today's 5m + daily bars into the process caches that
+  // /api/bars, /api/levels and the chain's ATR context share, so the click that follows
+  // finds them warm. /api/bars itself is not prefetched (it marks the ticker watched for the
+  // bot's bar stream). At most one prefetch per ticker per PREFETCH_TTL_MS, two in flight.
+  const PREFETCH_HOVER_MS = 150;
+  const PREFETCH_TTL_MS   = 45_000;
+  const _prefetchAt = new Map();      // ticker -> ms of the last prefetch
+  let _prefetchTimer = null, _prefetchEl = null, _prefetchInflight = 0;
+
+  function _prefetchTicker(t) {
+    if (!t || !authToken || document.hidden) return;
+    t = String(t).toUpperCase();
+    if (t === focusedTicker || !/^[A-Z][A-Z0-9.]{0,9}$/.test(t)) return;
+    const last = _prefetchAt.get(t);
+    if (last && Date.now() - last < PREFETCH_TTL_MS) return;
+    if (_prefetchInflight >= 2) return;
+    _prefetchAt.set(t, Date.now());
+    const q = encodeURIComponent(t);
+    const reqs = [apiFetch('/api/levels?ticker=' + q, { priority: 'low' })];
+    if (isElite || isAdmin) reqs.push(apiFetch('/api/chain/expirations?ticker=' + q, { priority: 'low' }));
+    _prefetchInflight++;
+    Promise.allSettled(reqs).finally(() => { _prefetchInflight--; });
+  }
+
+  function _bindHoverPrefetch(container, sel) {
+    if (!container) return;
+    container.addEventListener('mouseover', e => {
+      const el = e.target.closest(sel);
+      if (!el || !container.contains(el) || el === _prefetchEl) return;
+      _prefetchEl = el;
+      clearTimeout(_prefetchTimer);
+      _prefetchTimer = setTimeout(() => { _prefetchTimer = null; _prefetchTicker(el.dataset.ticker); },
+        PREFETCH_HOVER_MS);
+    });
+    container.addEventListener('mouseleave', () => {
+      clearTimeout(_prefetchTimer); _prefetchTimer = null; _prefetchEl = null;
+    });
+  }
+
   function handleSearch() {
     const input  = document.getElementById('tickerSearch');
     const ticker = (input ? input.value : '').trim().toUpperCase();
@@ -1868,6 +1931,10 @@
     if (window.CockpitChart && window.CockpitChart.setSignalSetup) window.CockpitChart.setSignalSetup(sigSetup);
     focusedTicker = t;
     _markWlFocused();
+    // Abort the previous ticker's in-flight quote / sr_levels / analytics / GEX requests.
+    if (focusAbort) focusAbort.abort();
+    focusAbort = new AbortController();
+    const focusSig = focusAbort.signal;
 
     srLevelsCache         = null;
     chainArmedCloudLevels = null;
@@ -1889,21 +1956,26 @@
     const wlRow    = watchlistDataCache.find(r => r.ticker === t);
     _setPmBadge(_computePmBreak(t));
     const trigger  = wlRow && wlRow.trigger       ? parseFloat(wlRow.trigger)       : 0;
-    let livePrice  = wlRow && wlRow.current_price  ? parseFloat(wlRow.current_price) : 0;
-    let changePct  = wlRow && wlRow.change_pct != null ? parseFloat(wlRow.change_pct) : null;
+    const livePrice = wlRow && wlRow.current_price ? parseFloat(wlRow.current_price) : 0;
+    const changePct = wlRow && wlRow.change_pct != null ? parseFloat(wlRow.change_pct) : null;
     const bias     = wlRow && _isShortSetup(wlRow.direction) ? 'bearish' : 'bullish';
 
-    // Live-price fallback: off-watchlist tickers or cache missing current_price
-    if (!livePrice) {
-      try {
-        const q = await apiFetch(`/api/quote?ticker=${encodeURIComponent(t)}`);
-        if (q && q.last)       livePrice = parseFloat(q.last)       || 0;
-        if (q && q.change_pct != null) changePct = parseFloat(q.change_pct);
-      } catch (_) { /* leave livePrice=0 — chain guard will show the honest message */ }
-    }
-
     // Update price-ref strip — live stock price as headline, trigger as secondary label
+    // (off-watchlist: '—' until the quote below lands, then redrawn with it).
     buildPriceStrip(t, livePrice, trigger, changePct);
+
+    // Live-price fallback: off-watchlist tickers or cache missing current_price. Fetched in
+    // parallel with everything else — it used to be awaited here, so the chart, chain
+    // expirations and analytics all waited one Tradier round trip. Only /api/chain needs it.
+    const chainPrice = livePrice ? Promise.resolve(livePrice)
+      : apiFetch(`/api/quote?ticker=${encodeURIComponent(t)}`, { signal: focusSig, priority: 'high' })
+          .then(q => {
+            const lp = q && q.last ? (parseFloat(q.last) || 0) : 0;
+            const cp = q && q.change_pct != null ? parseFloat(q.change_pct) : changePct;
+            if (focusedTicker === t) buildPriceStrip(t, lp, trigger, cp);
+            return lp || trigger;
+          })
+          .catch(() => trigger);   // leave livePrice=0 — chain guard will show the honest message
 
     // Seed bias selector from watchlist direction
     const biasEl = document.getElementById('chainBias');
@@ -1916,7 +1988,7 @@
     if (controls) controls.style.display = 'flex';
 
     chainAtPrice = null;               // @ price belongs to the previous ticker (chart clears its line too)
-    loadChainExpirations(t, livePrice || trigger);
+    loadChainExpirations(t, chainPrice);
     // MTF row folded into the chart header's cloud chips (/api/levels) — /api/mtf no longer loaded here.
     _centerOverride = { chart: null, chain: null };
     if (window.CockpitChart) window.CockpitChart.setTicker(t);
@@ -2245,7 +2317,8 @@
     // GEX terrain (regime + walls) — admin / elite only
     if (isElite || isAdmin) loadGexFlipCell(ticker).catch(() => {});
     try {
-      const data = await apiFetch(`/api/analytics?ticker=${encodeURIComponent(ticker)}`);
+      const data = await apiFetch(`/api/analytics?ticker=${encodeURIComponent(ticker)}`,
+        { signal: focusAbort ? focusAbort.signal : undefined, priority: 'low' });
       if (!data || ticker !== focusedTicker) return;
 
       // IV Rank — no 52-week history yet, so normally empty (hidden); shown if it ever has data
@@ -2972,8 +3045,7 @@
     if (structEl) {
       structEl.innerHTML = '';
       const px = row ? (row.current_price || null) : null;
-      const url = `/api/sr_levels?ticker=${encodeURIComponent(ticker)}${px ? '&price=' + px : ''}`;
-      apiFetch(url).then(d => {
+      _srLevelsGet(ticker, px).then(d => {
         srLevelsCache = (d && d.available) ? d : null;
         if (document.getElementById('cockpit5_12Grid')) _render5_12Cloud();
         // Immediately render the off-watchlist ATR bar from sr_levels data if the live
@@ -3054,8 +3126,34 @@
             ).join('') +
             `</div>`
           ).join('');
-      }).catch(() => { srLevelsCache = null; });
+      }).catch(e => { if (!_isAbort(e)) srLevelsCache = null; });
     }
+  }
+
+  // Live price for the reuse test: the price renderLevels sends, else the chain's.
+  function _srLevelsReusable(m, ticker, px) {
+    if (!m || m.ticker !== ticker || !m.data || !m.data.available) return false;
+    if (Date.now() - m.at >= SR_LEVELS_TTL_MS) return false;
+    const p = px || (chainTicker === ticker && chainCurrentPrice > 0 ? chainCurrentPrice : null);
+    if (!(p > 0)) return true;
+    const d = m.data;
+    const up = [d.overhead_swings?.[0], d.round_above].filter(v => v != null && v > 0);
+    const dn = [d.underfoot_swings?.[0], d.round_below].filter(v => v != null && v > 0);
+    if (up.length && p >= Math.min(...up)) return false;
+    if (dn.length && p <= Math.max(...dn)) return false;
+    if (d.day_high != null && p > d.day_high) return false;
+    if (d.day_low  != null && p < d.day_low)  return false;
+    return true;
+  }
+
+  function _srLevelsGet(ticker, px) {
+    if (_srLevelsReusable(_srLevelsMemo, ticker, px)) return Promise.resolve(_srLevelsMemo.data);
+    const url = `/api/sr_levels?ticker=${encodeURIComponent(ticker)}${px ? '&price=' + px : ''}`;
+    return apiFetch(url, { signal: focusAbort ? focusAbort.signal : undefined, priority: 'low' })
+      .then(d => {
+        if (d && d.available) _srLevelsMemo = { ticker, at: Date.now(), data: d };
+        return d;
+      });
   }
 
   // ── Chain — Part 2 ─────────────────────────────────────────────────────────
@@ -3076,8 +3174,22 @@
     const cockpit0 = document.getElementById('chainCockpit');
     if (cockpit0) cockpit0.innerHTML = '';
 
+    // Supersede any in-flight expirations / chain load (fast ticker switching): abort it,
+    // and drop its response if it still lands, so an old ticker never overwrites the new one.
+    const seq = ++chainSeq;
+    if (chainAbort) chainAbort.abort();
+    chainAbort = new AbortController();
+    const signal = chainAbort.signal;
+
     try {
-      const data = await apiFetch(`/api/chain/expirations?ticker=${encodeURIComponent(ticker)}`);
+      const data = await apiFetch(`/api/chain/expirations?ticker=${encodeURIComponent(ticker)}`,
+        { signal, priority: 'high' });
+      if (seq !== chainSeq) return;
+      // price may be a promise: off-watchlist tickers resolve it from /api/quote, fetched in
+      // parallel with this expirations call. Awaited before the expiry selector is filled, so
+      // a bias / expiry change can't load the previous chainTicker against this ticker's dates.
+      const px = await price;
+      if (seq !== chainSeq) return;
       const exps = data.expirations || [];
 
       if (!exps.length) {
@@ -3090,12 +3202,14 @@
         `<option value="${e.date}">${e.date} (${e.dte}DTE)</option>`
       ).join('');
 
-      // Load chain for the first expiry
+      // Load chain for the first expiry (the nearest; the others stay in the selector and
+      // load on demand)
       chainTicker       = ticker;
-      chainCurrentPrice = price;
-      chainArmStock     = price;    // frozen reference for oneAtrX
-      await loadChain(ticker, price);
+      chainCurrentPrice = px;
+      chainArmStock     = px;       // frozen reference for oneAtrX
+      await loadChain(ticker, px);
     } catch (err) {
+      if (seq !== chainSeq || _isAbort(err)) return;
       if (String(err).includes('403')) {
         chainBody.innerHTML = '<div class="dash-placeholder">Chain requires admin access</div>';
       } else {
@@ -3128,17 +3242,24 @@
     const cockpit1 = document.getElementById('chainCockpit');
     if (cockpit1) cockpit1.innerHTML = '';
 
+    const seq = ++chainSeq;
+    if (chainAbort) chainAbort.abort();
+    chainAbort = new AbortController();
+    const signal = chainAbort.signal;
+
     try {
       const atP    = chainAtPrice;
       const params = new URLSearchParams({ ticker, expiry, bias, price, n_strikes: 30 });
       if (atP != null) params.set('at_price', atP.toFixed(2));
-      const data   = await apiFetch(`/api/chain?${params}`);
+      const data   = await apiFetch(`/api/chain?${params}`, { signal, priority: 'high' });
+      if (seq !== chainSeq) return;   // superseded (ticker / expiry / bias changed meanwhile)
       chainLastParams = { ticker, expiry, bias, price };
       if (atP != null) (data.strikes || []).forEach(s => { s._atFor = atP; });
       renderChain(data.strikes || [], bias, data);
       if (chainAtPrice !== atP) _refreshAtColumn();   // @ price moved while this load was in flight
       _updateDirectionWarning();
     } catch (err) {
+      if (seq !== chainSeq || _isAbort(err)) return;
       _updateDirectionWarning();
       if (String(err).includes('403')) {
         chainBody.innerHTML = '<div class="dash-placeholder">Chain requires admin access</div>';
@@ -9292,12 +9413,14 @@
   async function loadGexFlipCell(ticker) {
     if (!ticker) { _gexCell.terrain = null; _renderGexCell(); return; }
     try {
-      const gex = await apiFetch(`/api/gex?ticker=${encodeURIComponent(ticker)}`);
+      const gex = await apiFetch(`/api/gex?ticker=${encodeURIComponent(ticker)}`,
+        { signal: focusAbort ? focusAbort.signal : undefined, priority: 'low' });
       if (ticker !== focusedTicker) return;
       focusGexCache = (gex && gex.available) ? gex : null;
       _gexCell.terrain = focusGexCache;
       _renderGexCell();
-    } catch (_) {
+    } catch (e) {
+      if (_isAbort(e)) return;       // superseded ticker — the new focus owns the cell
       _gexCell.terrain = null;
       _renderGexCell();
     }
@@ -10507,6 +10630,9 @@
       _saveSignalsFilters();
       if (signalsTodayCache) _renderSignalsTable(signalsTodayCache);
     });
+
+    // Hover prefetch (levels / expirations) for the row under the pointer.
+    _bindHoverPrefetch(document.getElementById('sigvTableWrap'), 'button.sigv-row[data-ticker]');
 
     // Delegated row clicks on the persistent container (survives table rebuilds).
     document.getElementById('sigvTableWrap').addEventListener('click', e => {

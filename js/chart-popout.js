@@ -27,8 +27,11 @@
     if (!token) { msg('Not signed in — sign in on the cockpit, then reopen the pop-out'); return; }
     const API = CONFIG.backendUrl;
 
-    async function apiFetch(path) {
-      const res = await fetch(API + path, { headers: { Authorization: 'Bearer ' + token } });
+    async function apiFetch(path, opts) {
+      // opts: { signal, priority } from chart.js (abort on ticker change, queue hint)
+      const o = opts || {};
+      const res = await fetch(API + path, { headers: { Authorization: 'Bearer ' + token },
+                                            signal: o.signal, priority: o.priority });
       if (res.status === 401 || res.status === 403) msg('Session expired — refresh the cockpit, then reopen the pop-out');
       if (!res.ok) throw Object.assign(new Error(res.status + ' ' + path), { status: res.status });
       return res.json();
