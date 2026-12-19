@@ -239,7 +239,17 @@
                      ['1d', [['cloud_1d_5_12', '5/12']]]];
 
   // ── module state ─────────────────────────────────────────────────────────────
-  let deps = { apiFetch: null, wsSend: null, esc: null, onLevels: null, onAtPrice: null };
+  let deps = { apiFetch: null, wsSend: null, esc: null, onLevels: null, onAtPrice: null, onPaint: null };
+  // First render per ticker of the candles + clouds ('chart') and of the level lines ('levels')
+  // → deps.onPaint(step, ticker) once each (cockpit RUM timing; display diagnostics only).
+  let paintedFor = { chart: null, levels: null, token: -1 };
+  function _firstPaint(step, t) {
+    if (!deps.onPaint || t !== ticker) return;
+    if (paintedFor.token !== tickerToken) paintedFor = { chart: null, levels: null, token: tickerToken };
+    if (paintedFor[step] === t) return;
+    paintedFor[step] = t;
+    try { deps.onPaint(step, t); } catch (e) { console.warn(TAG, 'onPaint hook failed:', e.message || e); }
+  }
   let overlays = _loadOverlays();
   let lvPrefs = _loadLv();
   let basis = _loadBasis();
@@ -2081,16 +2091,20 @@
   }
 
   // ── data loading ─────────────────────────────────────────────────────────────
+  // The /api/bars request the chart makes for ticker t at timeframe f (current overlays / basis).
+  function _barsPath(t, f) {
+    const ext = overlays.ext && f === '10m' && !_isVix(t) ? '&ext=1' : '';
+    const bs = _isVix(t) ? '' : `&basis=${encodeURIComponent(basis)}`;
+    return `/api/bars?ticker=${encodeURIComponent(t)}&tf=${f}${ext}${bs}`;
+  }
   async function _loadBars(keepRange) {
     if (!ticker || !deps.apiFetch) return;
     const seq = ++loadSeq;
     const tok = viewToken;
     const t = ticker, f = tf;
-    const ext = overlays.ext && f === '10m' && !_isVix(t) ? '&ext=1' : '';
-    const bs = _isVix(t) ? '' : `&basis=${encodeURIComponent(basis)}`;
     const want = basis;
     try {
-      const data = await deps.apiFetch(`/api/bars?ticker=${encodeURIComponent(t)}&tf=${f}${ext}${bs}`,
+      const data = await deps.apiFetch(_barsPath(t, f),
         { signal: tickerAbort ? tickerAbort.signal : undefined, priority: 'high' });
       if (tok !== viewToken || seq !== loadSeq || t !== ticker || f !== tf) return;   // superseded
       if (!_isVix(t) && want !== basis) return;                                     // basis changed meanwhile
@@ -2107,6 +2121,7 @@
       if (liveForming && data.forming && liveForming.t < data.forming.t) liveForming = null;
       if (liveForming && !data.forming && data.bars.length && liveForming.t <= data.bars[data.bars.length - 1].t) liveForming = null;
       _render(keepRange);
+      _firstPaint('chart', t);
       _loadVix();
     } catch (e) {
       if (e && e.name === 'AbortError') return;                                   // ticker changed
@@ -2131,6 +2146,7 @@
       if (bg) bg.requestUpdate();
       _renderStatus();
       _notifyLevels();
+      _firstPaint('levels', t);
     } catch (e) {
       if (e && e.name === 'AbortError') return;                                   // ticker changed
       console.warn(TAG, '/api/levels failed for', t, e.message || e);
@@ -2533,6 +2549,8 @@
 
     // Current /api/levels payload for the focused ticker (null until loaded).
     currentLevels() { return levelsData && levelsData.ticker === ticker ? levelsData : null; },
+    // Exactly the /api/bars path a setTicker(t) would request now (cockpit search prefetch).
+    barsPathFor(t) { return t ? _barsPath(String(t).toUpperCase(), tf) : null; },
 
     onWsOpen: _safe(function () {
       subscribed = null;           // server side lost the subscription with the socket

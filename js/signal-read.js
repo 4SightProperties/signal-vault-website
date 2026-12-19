@@ -214,6 +214,55 @@
     return out.sort(byTime);
   }
 
+  // ── re-fires + filter notice (Signals tab) ──────────────────────────────────
+  // 1 → "1st", 2 → "2nd", 11 → "11th", 23 → "23rd".
+  function ordinal(n) {
+    const v = Math.trunc(num(n) || 0);
+    const m100 = v % 100, m10 = v % 10;
+    const suf = (m100 >= 11 && m100 <= 13) ? 'th' : m10 === 1 ? 'st' : m10 === 2 ? 'nd' : m10 === 3 ? 'rd' : 'th';
+    return v + suf;
+  }
+  // Badge for a fire in the flat list, from the server's fire_seq / prev / next links.
+  // → {kind: 'refire', text: '2nd fire', target: prev id} for a re-fire,
+  //   {kind: 'first', text: 're-fired 10:51', target: next id} for a first fire that re-fired,
+  //   null otherwise. nextTime(id) → the linked fire's clock text ('' when unknown).
+  function fireBadge(row, nextTime) {
+    if (!row) return null;
+    const seq = Math.trunc(num(row.fire_seq) || 0);
+    if (seq > 1 && row.prev_signal_id != null) {
+      return { kind: 'refire', text: ordinal(seq) + ' fire', target: String(row.prev_signal_id) };
+    }
+    if (seq === 1 && row.next_signal_id != null) {
+      const t = nextTime ? nextTime(String(row.next_signal_id)) : '';
+      return { kind: 'first', text: t ? 're-fired ' + t : 're-fired', target: String(row.next_signal_id) };
+    }
+    return null;
+  }
+  // total = rows the status chip selects, shown = rows left after tier / side / min $ /
+  // setup filters. → null when nothing is hidden.
+  function filterNotice(total, shown) {
+    const t = Math.max(0, Math.trunc(num(total) || 0));
+    const s = Math.max(0, Math.min(t, Math.trunc(num(shown) || 0)));
+    if (s >= t) return null;
+    return { shown: s, total: t, hidden: t - s,
+             text: 'Showing ' + s + ' of ' + t + ' · ' + (t - s) + ' hidden by filters' };
+  }
+  // Group rows (already sorted) by ticker. Groups keep the order of their first row;
+  // within a group rows keep their order. head = the group's latest fire (fire_time).
+  function groupByTicker(rows) {
+    const groups = [], idx = {};
+    (rows || []).forEach(r => {
+      const k = r && r.ticker != null ? String(r.ticker) : '';
+      if (idx[k] == null) { idx[k] = groups.length; groups.push({ ticker: k, rows: [] }); }
+      groups[idx[k]].rows.push(r);
+    });
+    groups.forEach(g => {
+      g.head = g.rows.reduce((a, b) => ((num(b.fire_time) || 0) > (num(a.fire_time) || 0) ? b : a), g.rows[0]);
+      g.rest = g.rows.filter(r => r !== g.head);
+    });
+    return groups;
+  }
+
   // ── freshness ────────────────────────────────────────────────────────────
   // → {state: 'FRESH'|'EXTENDED'|'OFFSIDE'|null, movePct, moveAtr} ; state null = no inputs.
   // Without an ATR a favourable move cannot be split into FRESH vs EXTENDED → state null,
@@ -350,7 +399,8 @@
   const api = { C, isShort, freshness, freshnessText, freshnessTip, signed, tape, againstTape, tapeTip,
                 stripSquares, stripTip, nextMtf, stepIndex, isTypingTarget,
                 SETUP_NAMES, setupName, setupKey, atrUsed, atrUsedText, atrUsedTip, cloudSpread, cloudSpreadTip,
-                flowNet, fmtUsd, etParts, nextClose, filterRows, sortRows };
+                flowNet, fmtUsd, etParts, nextClose, filterRows, sortRows,
+                ordinal, fireBadge, filterNotice, groupByTicker };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.SignalRead = api;
 })(typeof window !== 'undefined' ? window : globalThis);

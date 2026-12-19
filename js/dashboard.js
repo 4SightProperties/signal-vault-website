@@ -178,7 +178,7 @@
   let chainAbort           = null;  // AbortController for the in-flight expirations / chain fetch  // /api/gex result for focused ticker (admin)
   // Analytics GEX FLIP cell: flip from /api/levels (same value the chart draws) +
   // admin/elite terrain line from /api/gex. Two async sources → one renderer.
-  let _gexCell = { levelsLoaded: false, lv: null, terrain: null };
+  let _gexCell = { levelsLoaded: false, lv: null, terrain: null, na: null };   // na: /api/gex reason when unavailable
   let matrixProjCache      = null;  // {levels, projResults} — for qty-only rerenders
   let payoutCurveCache     = null;  // range-mode response — for qty/as-of rerenders
   // Cockpit ATR state — ONE source with the chart's DTR gauge (/api/levels via chain.py
@@ -1734,7 +1734,9 @@
         window.CockpitChart.init({
           apiFetch,
           esc: _esc,
-          onLevels: (p) => { _cockpitTrFromLevels(p); _gexFlipFromLevels(p); },
+          onLevels: (p) => { _cockpitTrFromLevels(p); _gexFlipFromLevels(p);
+                             if (p && p.ticker === focusedTicker) _setPmBadge(_computePmBreak(focusedTicker)); },
+          onPaint: (step, t) => _rumPaint(step, t),
           onAtPrice: _onChartAtPrice,
           watchesEnabled: () => xwEnabled === true,
           onWatchAt: xwOnChartWatchAt,
@@ -1848,17 +1850,18 @@
     const searchInput = document.getElementById('tickerSearch');
     if (searchBtn)   searchBtn.addEventListener('click', handleSearch);
     if (searchInput) searchInput.addEventListener('keydown', e => { if (e.key === 'Enter') handleSearch(); });
+    _bindSearchPrefetch(searchInput);
 
     // Watchlist row click → focus ticker
     document.getElementById('watchlistBody').addEventListener('click', e => {
       const row = e.target.closest('.wl-row');
-      if (row && row.dataset.ticker) focusOn(row.dataset.ticker);
+      if (row && row.dataset.ticker) { _rumSrc = 'row'; focusOn(row.dataset.ticker); }
     });
 
     // Signal card click → focus ticker
     document.getElementById('signalsBody').addEventListener('click', e => {
       const card = e.target.closest('.sig-card');
-      if (card && card.dataset.ticker) focusOn(card.dataset.ticker, card.dataset.setup || null);
+      if (card && card.dataset.ticker) { _rumSrc = 'card'; focusOn(card.dataset.ticker, card.dataset.setup || null); }
     });
 
     // Hover prefetch: warm the server caches a click on this row will read.
@@ -1908,20 +1911,176 @@
   const _prefetchAt = new Map();      // ticker -> ms of the last prefetch
   let _prefetchTimer = null, _prefetchEl = null, _prefetchInflight = 0;
 
-  function _prefetchTicker(t) {
+  // opts.search (search-box typing): also the live quote — kept client-side QUOTE_STASH_MS so
+  // the chain need not wait for /api/quote on the click — and, Elite / admin, the first
+  // expiry's /api/chain (the server keeps the raw chain 10 s, the daily ATR context longer).
+  // Not limited by the hover in-flight cap: one search prefetch at a time, newest wins.
+  const QUOTE_STASH_MS = 15_000;
+  const _quoteStash = new Map();      // ticker -> { px, chg, at }
+  let _searchPfAbort = null;
+  function _prefetchTicker(t, opts) {
+    const search = !!(opts && opts.search);
     if (!t || !authToken || document.hidden) return;
     t = String(t).toUpperCase();
     if (t === focusedTicker || !/^[A-Z][A-Z0-9.]{0,9}$/.test(t)) return;
     const last = _prefetchAt.get(t);
     if (last && Date.now() - last < PREFETCH_TTL_MS) return;
-    if (_prefetchInflight >= 2) return;
+    if (!search && _prefetchInflight >= 2) return;
     _prefetchAt.set(t, Date.now());
     const q = encodeURIComponent(t);
-    const reqs = [apiFetch('/api/levels?ticker=' + q, { priority: 'low' })];
-    if (isElite || isAdmin) reqs.push(apiFetch('/api/chain/expirations?ticker=' + q, { priority: 'low' }));
-    _prefetchInflight++;
-    Promise.allSettled(reqs).finally(() => { _prefetchInflight--; });
+    let sig;
+    if (search) {
+      if (_searchPfAbort) _searchPfAbort.abort();      // typed on: the previous guess is moot
+      _searchPfAbort = new AbortController();
+      sig = _searchPfAbort.signal;
+    }
+    const o = { priority: 'low', signal: sig };
+    const reqs = [apiFetch('/api/levels?ticker=' + q, o)];
+    // search: also the chart's own /api/bars payload (pf=1 — not marked watched / viewed)
+    const bp = search && window.CockpitChart && window.CockpitChart.barsPathFor ? window.CockpitChart.barsPathFor(t) : null;
+    if (bp) reqs.push(apiFetch(bp + '&pf=1', o));
+    if (isElite || isAdmin) {
+      const exps = apiFetch('/api/chain/expirations?ticker=' + q, o);
+      reqs.push(exps);
+      if (search) {
+        const wl = watchlistDataCache.find(r => r.ticker === t);
+        const wlPx = wl && wl.current_price ? parseFloat(wl.current_price) || 0 : 0;
+        const px = wlPx ? Promise.resolve(wlPx)
+          : apiFetch('/api/quote?ticker=' + q, o).then(qq => {
+              const lp = qq && qq.last ? parseFloat(qq.last) || 0 : 0;
+              if (lp) _quoteStash.set(t, { px: lp, chg: qq.change_pct != null ? parseFloat(qq.change_pct) : null, at: Date.now() });
+              return lp;
+            });
+        reqs.push(Promise.all([exps, px]).then(([e, p]) => {
+          const ex = e && e.expirations && e.expirations[0];
+          if (!ex || !p) return null;
+          const bias = wl && _isShortSetup(wl.direction) ? 'bearish' : 'bullish';
+          const params = new URLSearchParams({ ticker: t, expiry: ex.date, bias, price: p, n_strikes: 30 });
+          return apiFetch('/api/chain?' + params, o);
+        }));
+      }
+    } else if (search) {
+      reqs.push(apiFetch('/api/quote?ticker=' + q, o).then(qq => {
+        const lp = qq && qq.last ? parseFloat(qq.last) || 0 : 0;
+        if (lp) _quoteStash.set(t, { px: lp, chg: qq.change_pct != null ? parseFloat(qq.change_pct) : null, at: Date.now() });
+      }));
+    }
+    if (!search) _prefetchInflight++;
+    Promise.allSettled(reqs).finally(() => { if (!search) _prefetchInflight--; });
   }
+  function _stashedQuote(t) {
+    const s = _quoteStash.get(t);
+    return s && Date.now() - s.at < QUOTE_STASH_MS ? s : null;
+  }
+
+  // Search box: prefetch once the typed text looks like a complete ticker — 1–5 letters
+  // (+ optional .X share class) and no keystroke for SEARCH_PREFETCH_MS. Enter / Go follows.
+  const SEARCH_PREFETCH_MS = 350;
+  const TICKER_COMPLETE_RE = /^[A-Z]{1,5}(\.[A-Z])?$/;
+  let _searchPfTimer = null;
+  function _bindSearchPrefetch(input) {
+    if (!input) return;
+    input.addEventListener('input', () => {
+      clearTimeout(_searchPfTimer);
+      const v = (input.value || '').trim().toUpperCase();
+      if (!TICKER_COMPLETE_RE.test(v)) return;
+      _searchPfTimer = setTimeout(() => { _searchPfTimer = null; _prefetchTicker(v, { search: true }); },
+        SEARCH_PREFETCH_MS);
+    });
+  }
+
+  // ── Real-user timing (RUM) — admin only, display diagnostics ────────────────
+  // One entry per ticker switch, ms from the select (focusOn) to: chart first paint (candles +
+  // clouds drawn, chart.js onPaint 'chart'), chain first paint (strike table rendered), levels
+  // drawn (onPaint 'levels'), filled = both chart and levels. Paint = the next animation
+  // frame after the render call. cold / warm = the /api/bars (else /api/levels) response's
+  // Server-Timing `cache` ("miss" → cold), read with a PerformanceObserver. Entries are
+  // batched and POSTed to /api/rum (the server adds on-universe yes/no): at RUM_BATCH
+  // entries, every RUM_FLUSH_MS, and on page hide (keepalive).
+  const RUM_TIMEOUT_MS = 20_000, RUM_FLUSH_MS = 60_000, RUM_BATCH = 10, RUM_QMAX = 50;
+  let _rum = null;
+  let _rumSrc = null;                 // set by the caller just before focusOn (search / row / card / key)
+  const _rumQ = [];
+  window.__svRum = { q: _rumQ, last: null };      // read-only view for the dev harness
+  const _rumNow = () => performance.now();
+
+  function _rumStart(t) {
+    const src = _rumSrc || 'other';
+    _rumSrc = null;
+    if (!isAdmin || !t) return;
+    if (_rum) _rumEnd('superseded');
+    const pfAt = _prefetchAt.get(t);
+    _rum = { t, src, t0: _rumNow(), m: {}, w: null, pf: !!(pfAt && Date.now() - pfAt < 60_000),
+             chainless: !(isElite || isAdmin), timer: null };
+    _rum.timer = setTimeout(() => _rumEnd('timeout'), RUM_TIMEOUT_MS);
+    try { performance.mark('sv-select', { detail: { t } }); } catch (_) { /* old browsers */ }
+  }
+  function _rumMark(step, t) {
+    const r = _rum;
+    if (!r || r.t !== t || r.m[step] != null) return;
+    r.m[step] = Math.round(_rumNow() - r.t0);
+    try { performance.mark('sv-' + step, { detail: { t } }); } catch (_) { /* old browsers */ }
+    _rumCheck(r);
+  }
+  function _rumCheck(r) {
+    if (r !== _rum) return;
+    if (r.m.chart != null && r.m.levels != null && r.m.filled == null) r.m.filled = Math.max(r.m.chart, r.m.levels);
+    if (r.m.filled != null && (r.m.chain != null || r.chainless)) _rumEnd(document.hidden ? 'hidden' : 'done');
+  }
+  // Render call made → stamp at the next frame (when it is painted). Hidden tab: rAF is
+  // paused, stamp now (the entry ends 'hidden').
+  function _rumPaint(step, t) {
+    if (!_rum || _rum.t !== t) return;
+    if (document.hidden) { _rumMark(step, t); return; }
+    requestAnimationFrame(() => _rumMark(step, t));
+  }
+  // The chain ended without a strike table (no expirations, no price, error): don't wait for it.
+  function _rumNoChain(t) { if (_rum && _rum.t === t) { _rum.chainless = true; _rumCheck(_rum); } }
+  function _rumEnd(end) {
+    const r = _rum;
+    if (!r) return;
+    _rum = null;
+    clearTimeout(r.timer);
+    const e = { t: r.t, w: r.w || 'unknown', src: r.src, end, pf: r.pf,
+                chart: r.m.chart, chain: r.m.chain, levels: r.m.levels, filled: r.m.filled };
+    window.__svRum.last = e;
+    if (e.chart == null && e.chain == null && e.levels == null) return;   // switched away at once
+    _rumQ.push(e);
+    if (_rumQ.length > RUM_QMAX) _rumQ.splice(0, _rumQ.length - RUM_QMAX);
+    if (_rumQ.length >= RUM_BATCH) _rumFlush(false);
+  }
+  function _rumFlush(unloading) {
+    if (!_rumQ.length || !isAdmin || !authToken) return;
+    const batch = _rumQ.splice(0, RUM_QMAX);
+    try {
+      fetch(API + '/api/rum', {
+        method: 'POST', keepalive: !!unloading,
+        headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ v: 1, e: batch }),
+      }).catch(() => { /* RUM is best-effort: drop the batch */ });
+    } catch (_) { /* best-effort */ }
+  }
+  setInterval(() => _rumFlush(false), RUM_FLUSH_MS);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) _rumFlush(true); });
+  window.addEventListener('pagehide', () => _rumFlush(true));
+  try {
+    new PerformanceObserver(list => {
+      const r = _rum;
+      if (!r || r.w === 'cold') return;
+      const q = 'ticker=' + encodeURIComponent(r.t);
+      for (const en of list.getEntries()) {
+        const n = en.name || '';
+        const bars = n.includes('/api/bars?') && n.includes(q + '&');
+        const lvls = n.includes('/api/levels?') && (n.endsWith(q) || n.includes(q + '&'));
+        if (!bars && !lvls) continue;
+        const c = (en.serverTiming || []).find(x => x.name === 'cache');
+        if (!c || !c.description) continue;
+        // a single cold response makes the switch cold (bars and levels share one cache)
+        if (c.description === 'miss') r.w = 'cold';
+        else if (c.description === 'hit' && !r.w) r.w = 'warm';
+      }
+    }).observe({ type: 'resource', buffered: false });
+  } catch (_) { /* no PerformanceObserver / serverTiming: w stays 'unknown' */ }
 
   function _bindHoverPrefetch(container, sel) {
     if (!container) return;
@@ -1941,7 +2100,7 @@
   function handleSearch() {
     const input  = document.getElementById('tickerSearch');
     const ticker = (input ? input.value : '').trim().toUpperCase();
-    if (ticker) focusOn(ticker);
+    if (ticker) { clearTimeout(_searchPfTimer); _rumSrc = 'search'; focusOn(ticker); }
   }
 
   // setup: setup_type of the signal the user selected (signal card, Signals table / drawer);
@@ -1951,6 +2110,7 @@
     const t = ticker.toUpperCase();
     const sigSetup = typeof setup === 'string' && setup ? setup : null;
     if (window.CockpitChart && window.CockpitChart.setSignalSetup) window.CockpitChart.setSignalSetup(sigSetup);
+    if (t !== focusedTicker) _rumStart(t); else _rumSrc = null;   // re-focus: the chart does not reload
     focusedTicker = t;
     _markWlFocused();
     // Abort the previous ticker's in-flight quote / sr_levels / analytics / GEX requests.
@@ -1984,20 +2144,25 @@
 
     // Update price-ref strip — live stock price as headline, trigger as secondary label
     // (off-watchlist: '—' until the quote below lands, then redrawn with it).
-    buildPriceStrip(t, livePrice, trigger, changePct);
+    // Off-watchlist: a quote prefetched from the search box (≤ QUOTE_STASH_MS old) fills the
+    // header and seeds the chain right away; /api/quote below still refreshes the header.
+    const stash = livePrice ? null : _stashedQuote(t);
+    buildPriceStrip(t, livePrice || (stash ? stash.px : 0), trigger, stash ? stash.chg : changePct);
 
     // Live-price fallback: off-watchlist tickers or cache missing current_price. Fetched in
     // parallel with everything else — it used to be awaited here, so the chart, chain
     // expirations and analytics all waited one Tradier round trip. Only /api/chain needs it.
-    const chainPrice = livePrice ? Promise.resolve(livePrice)
-      : apiFetch(`/api/quote?ticker=${encodeURIComponent(t)}`, { signal: focusSig, priority: 'high' })
+    const quoteP = livePrice ? null
+      : apiFetch(`/api/quote?ticker=${encodeURIComponent(t)}`, { signal: focusSig, priority: stash ? 'low' : 'high' })
           .then(q => {
             const lp = q && q.last ? (parseFloat(q.last) || 0) : 0;
             const cp = q && q.change_pct != null ? parseFloat(q.change_pct) : changePct;
+            if (lp) _quoteStash.set(t, { px: lp, chg: cp, at: Date.now() });
             if (focusedTicker === t) buildPriceStrip(t, lp, trigger, cp);
             return lp || trigger;
           })
           .catch(() => trigger);   // leave livePrice=0 — chain guard will show the honest message
+    const chainPrice = livePrice ? Promise.resolve(livePrice) : stash ? Promise.resolve(stash.px) : quoteP;
 
     // Seed bias selector from watchlist direction
     const biasEl = document.getElementById('chainBias');
@@ -2109,7 +2274,22 @@
       if (livePrice < uRow.pm_low)   return 'bear_break';
       return 'chop';
     }
-    return (uRow && uRow.pm_break_state) || (wlRow && wlRow.pm_break_state) || null;
+    if (uRow || wlRow) return (uRow && uRow.pm_break_state) || (wlRow && wlRow.pm_break_state) || null;
+    return _pmBreakFromLevels(ticker);
+  }
+
+  // Off-universe / off-watchlist focused ticker: no scan or watchlist row carries a PM state,
+  // so apply the same rule to the chart's /api/levels premarket high / low and price.
+  function _pmBreakFromLevels(ticker) {
+    const lv = cockpitTrLevels;
+    if (!ticker || ticker !== focusedTicker || !lv || lv.ticker !== ticker || !Array.isArray(lv.levels)) return null;
+    const px = parseFloat(lv.price);
+    const hi = lv.levels.find(l => l && l.id === 'pm_high'), lo = lv.levels.find(l => l && l.id === 'pm_low');
+    const h = hi ? parseFloat(hi.price) : NaN, l = lo ? parseFloat(lo.price) : NaN;
+    if (!(px > 0) || !Number.isFinite(h) || !Number.isFinite(l)) return null;
+    if (px > h) return 'bull_break';
+    if (px < l) return 'bear_break';
+    return 'chop';
   }
 
   function _setPmBadge(pmBreakState) {
@@ -2328,7 +2508,7 @@
   }
 
   function _resetAnalyticsCells() {
-    _gexCell = { levelsLoaded: false, lv: null, terrain: null };
+    _gexCell = { levelsLoaded: false, lv: null, terrain: null, na: null };
     ['ccImpliedChip', 'ccIvChip', 'ccPcChip', 'ccGexChip'].forEach(id => _setHdrChip(id, ''));
   }
 
@@ -2904,6 +3084,7 @@
     dataEl.style.display = 'flex';
 
     if (tickerEl) tickerEl.textContent = ticker;
+    _priceStripCs(ticker, tickerEl);
 
     // Live price — colored by day change when available
     if (priceEl) {
@@ -2971,6 +3152,7 @@
         const q         = await apiFetch(`/api/quote?ticker=${encodeURIComponent(t)}`);
         const livePrice = q && q.last       ? parseFloat(q.last)       || 0  : 0;
         const changePct = q && q.change_pct != null ? parseFloat(q.change_pct) : null;
+        if (livePrice) _quoteStash.set(t, { px: livePrice, chg: changePct, at: Date.now() });
         buildPriceStrip(t, livePrice, 0, changePct);
       } catch (_) { /* leave the header as-is on fetch failure */ }
     }
@@ -3218,6 +3400,7 @@
       if (!exps.length) {
         chainBody.innerHTML = '<div class="dash-placeholder">No near-term expirations (market closed or illiquid)</div>';
         _ospRender();
+        _rumNoChain(ticker);
         return;
       }
 
@@ -3233,6 +3416,7 @@
       await loadChain(ticker, px);
     } catch (err) {
       if (seq !== chainSeq || _isAbort(err)) return;
+      _rumNoChain(ticker);
       if (String(err).includes('403')) {
         chainBody.innerHTML = '<div class="dash-placeholder">Chain requires admin access</div>';
       } else {
@@ -3251,6 +3435,7 @@
     const bias   = biasEl.value;
     if (!expiry || !ticker || !price) {
       chainBody.innerHTML = '<div class="dash-placeholder">Select expiry and ensure ticker price is available</div>';
+      _rumNoChain(ticker);
       return;
     }
 
@@ -3280,10 +3465,12 @@
       chainLastParams = { ticker, expiry, bias, price };
       if (atP != null) (data.strikes || []).forEach(s => { s._atFor = atP; });
       renderChain(data.strikes || [], bias, data);
+      _rumPaint('chain', ticker);
       if (chainAtPrice !== atP) _refreshAtColumn();   // @ price moved while this load was in flight
       _updateDirectionWarning();
     } catch (err) {
       if (seq !== chainSeq || _isAbort(err)) return;
+      _rumNoChain(ticker);
       _updateDirectionWarning();
       if (String(err).includes('403')) {
         chainBody.innerHTML = '<div class="dash-placeholder">Chain requires admin access</div>';
@@ -9462,7 +9649,24 @@
     const el = document.getElementById('ccGexChip');
     if (!el) return;
     const L = _gexCell.lv, g = _gexCell.terrain;
-    if (!(isElite || isAdmin) || (!L && !g)) { _setHdrChip('ccGexChip', ''); return; }
+    el.classList.remove('cc-gex-na');
+    if (!(isElite || isAdmin) || (!L && !g)) {
+      // No GEX at all for this ticker (off-universe, thin OI, stale feed): say so instead of
+      // an empty slot — only once both sources answered (levels without GEX + /api/gex n/a).
+      if ((isElite || isAdmin) && !L && !g && _gexCell.na && _gexCell.levelsLoaded && focusedTicker) {
+        const why = {
+          ticker_not_cached: `GEX is computed for the scanned universe only — ${focusedTicker} is not in it`,
+          oi_invalid: `Open interest too thin for GEX on ${focusedTicker}`,
+          expired: 'GEX snapshot older than 15 min',
+          no_cache_file: 'GEX feed not available',
+        }[_gexCell.na] || 'GEX not available';
+        _setHdrChip('ccGexChip', 'GEX n/a', why + '\nDealer positioning, not a signal');
+        el.classList.remove('cc-gex-neg', 'cc-gex-pos');
+        el.classList.add('cc-gex-na');
+        return;
+      }
+      _setHdrChip('ccGexChip', ''); return;
+    }
     const num = v => (typeof v === 'number' && Number.isFinite(v) ? v : null);
     const pw = L && L.pw ? L.pw.price : num(g && g.put_wall);
     const cw = L && L.cw ? L.cw.price : num(g && g.call_wall);
@@ -9508,6 +9712,7 @@
       if (ticker !== focusedTicker) return;
       focusGexCache = (gex && gex.available) ? gex : null;
       _gexCell.terrain = focusGexCache;
+      _gexCell.na = (gex && gex.available === false) ? (gex.reason || 'unavailable') : null;
       _renderGexCell();
     } catch (e) {
       if (_isAbort(e)) return;       // superseded ticker — the new focus owns the cell
@@ -10430,8 +10635,10 @@
   const SIGV_LS_KEY     = 'sv.signals.filters.v1';
   const SIGV_TIERS      = ['PRIME', 'HIGH', 'MODERATE', 'LOW'];  // LOW chip shows only when today has a LOW fire
   const SIGV_FORMING_N  = 6;
-  const SIGV_STATUS_LBL = { LIVE: 'Live', TP1: 'TP1', TP2: 'TP2', CLOUD_BREAK: 'Cloud break', EXPIRED: 'Expired' };
+  const SIGV_STATUS_LBL = { LIVE: 'Live', TP1: 'TP1', TP2: 'TP2', CLOUD_BREAK: 'Cloud break', EXPIRED: 'Expired', CLOSED: 'Closed' };
+  const SIGV_GROUP_LS_KEY = 'sv.signals.group.v1';   // own key: Reset filters leaves the view as it is
   let signalsInFlight   = false;
+  let signalsGroupByTicker = _loadSignalsGroup();   // false = flat list (every fire its own row)
   let signalsFetchErr   = false;   // last poll failed — keep last good data, flag freshness
   let signalsFilters    = _loadSignalsFilters();
 
@@ -10463,6 +10670,22 @@
       console.warn('[signals] could not read saved filters — using defaults', e);
     }
     return f;
+  }
+
+  function _loadSignalsGroup() {
+    try {
+      return localStorage.getItem(SIGV_GROUP_LS_KEY) === '1';
+    } catch (e) {
+      console.warn('[signals] could not read the group-by-ticker setting', e);
+      return false;
+    }
+  }
+  function _saveSignalsGroup() {
+    try {
+      localStorage.setItem(SIGV_GROUP_LS_KEY, signalsGroupByTicker ? '1' : '0');
+    } catch (e) {
+      console.warn('[signals] could not persist the group-by-ticker setting', e);
+    }
   }
 
   function _saveSignalsFilters() {
@@ -10541,10 +10764,17 @@
     if (l == null) return m;
     return Math.max(m, l);
   }
+  // Closed rows show exit_label — the signal's own outcome (/api/signals/today never
+  // serves a position's exit there); open rows the status.
+  function _sigvStatusLbl(r) {
+    const st = String(r.status || '');
+    if (r.closed && r.exit_label) return String(r.exit_label);
+    return SIGV_STATUS_LBL[st] || st || (r.closed ? 'Closed' : '—');
+  }
   function _sigvStatusBadge(r) {
     const st  = String(r.status || '');
-    const lbl = SIGV_STATUS_LBL[st] || st || '—';
-    const cls = st === 'LIVE' ? 'live' : st === 'TP1' ? 'tp1' : st === 'TP2' ? 'tp2' : 'closed';
+    const lbl = _sigvStatusLbl(r);
+    const cls = r.closed ? (st === 'TP2' ? 'tp2' : 'closed') : st === 'LIVE' ? 'live' : st === 'TP1' ? 'tp1' : 'closed';
     return `<span class="sigv-status sigv-st-${cls}">${_esc(lbl)}</span>`;
   }
   function _sigvTierBadge(r) {
@@ -10641,12 +10871,17 @@
           '<div class="univ-fgroup sigv-setups" role="group" aria-label="Setup type filter" id="sigvSetupChips"></div>' +
           '<div class="univ-fgroup" role="group" aria-label="Sort">' +
             '<span class="univ-flabel">Sort</span>' +
-            '<select id="sigvSort" class="sigv-sort" title="Order of the ticker groups (a group sorts by its newest fire).\n' +
+            '<select id="sigvSort" class="sigv-sort" title="Order of the rows (grouped by ticker: a group sorts by its newest fire).\n' +
               'Time: newest fire first · Tier: PRIME → LOW, then newest · Freshness: FRESH (smallest move from trigger first), ' +
               'then EXTENDED, OFFSIDE, unknown · ATR used: least of the daily ATR used today first, unknown last">' +
               '<option value="time">Time</option><option value="tier">Tier</option>' +
               '<option value="fresh">Freshness</option><option value="atr">ATR used</option>' +
             '</select>' +
+          '</div>' +
+          '<div class="univ-fgroup" role="group" aria-label="View">' +
+            '<button type="button" class="univ-fchip sigv-groupchip" id="sigvGroupToggle" aria-pressed="false" ' +
+              'title="Off: every fire is its own row, by fire time. On: one row per ticker (its latest fire), re-fires folded under it.">' +
+              'Group by ticker</button>' +
           '</div>' +
         '</div>' +
         '<span class="univ-freshness" id="sigvFreshness">—</span>' +
@@ -10655,6 +10890,7 @@
         '⚠ Signal data may be stale — showing the last known state' +
       '</div>' +
       '<div class="sigv-forming" id="sigvForming"></div>' +
+      '<div class="sigv-notice" id="sigvNotice" role="status" hidden></div>' +
       '<div class="sigv-body">' +
         '<div class="sigv-table-wrap" id="sigvTableWrap">' +
           '<div class="dash-placeholder">Loading today\'s signals…</div>' +
@@ -10710,6 +10946,35 @@
         if (signalsTodayCache) _renderSignalsTable(signalsTodayCache);
       });
     }
+    const grpEl = document.getElementById('sigvGroupToggle');
+    if (grpEl) {
+      const syncGrp = () => {
+        grpEl.classList.toggle('active', signalsGroupByTicker);
+        grpEl.setAttribute('aria-pressed', signalsGroupByTicker ? 'true' : 'false');
+      };
+      syncGrp();
+      grpEl.addEventListener('click', () => {
+        signalsGroupByTicker = !signalsGroupByTicker;
+        _saveSignalsGroup();
+        syncGrp();
+        if (signalsTodayCache) _renderSignalsTable(signalsTodayCache);
+      });
+    }
+    // "Reset filters" in the hidden-by-filters notice: saved filters back to defaults.
+    document.getElementById('sigvNotice')?.addEventListener('click', e => {
+      if (!e.target.closest('[data-reset-filters]')) return;
+      signalsFilters = _defaultSignalsFilters();
+      _saveSignalsFilters();
+      _syncSignalsChips();
+      if (mpEl) mpEl.value = '';
+      if (sortEl) sortEl.value = signalsFilters.sort;
+      if (signalsTodayCache) _renderSignalsTable(signalsTodayCache);
+    });
+    // Re-fire links in the drawer ("Earlier fire 09:31", "Re-fired 10:51").
+    document.getElementById('sigvDrawer')?.addEventListener('click', e => {
+      const g = e.target.closest('[data-goto]');
+      if (g) _sigvGoto(g.dataset.goto);
+    });
     document.getElementById('sigvSetupChips')?.addEventListener('click', e => {
       const b = e.target.closest('[data-setup]');
       if (!b) return;
@@ -10726,6 +10991,9 @@
 
     // Delegated row clicks on the persistent container (survives table rebuilds).
     document.getElementById('sigvTableWrap').addEventListener('click', e => {
+      // "2nd fire" / "re-fired 10:51" badge: jump to the linked fire instead of selecting this row.
+      const g = e.target.closest('[data-goto]');
+      if (g) { e.preventDefault(); e.stopPropagation(); _sigvGoto(g.dataset.goto); return; }
       const row = e.target.closest('button.sigv-row');
       if (!row) return;
       const key = row.dataset.key;
@@ -11945,12 +12213,73 @@
     host.innerHTML = h;
   }
 
+  // Rows the status chip alone selects (the base "Y" of the hidden-by-filters notice).
+  function _sigvStatusRows(env) {
+    const st = signalsFilters.status;
+    return (env.signals || []).filter(r =>
+      st === 'live' ? r.status === 'LIVE' : st === 'tp1' ? r.status === 'TP1' : st === 'closed' ? !!r.closed : true);
+  }
+
+  // "Showing X of Y · N hidden by filters · Reset filters" above the table, and the active
+  // status count in the toolbar shows "X of Y" so it matches the table. Chip counts stay the API's.
+  function _sigvRenderNotice(total, shown) {
+    const el = document.getElementById('sigvNotice');
+    const n  = SR_ ? SR_.filterNotice(total, shown) : null;
+    if (el) {
+      el.hidden = !n;
+      el.innerHTML = n
+        ? `<span>${_esc(n.text)}</span> · <button type="button" class="sigv-reset" data-reset-filters>Reset filters</button>`
+        : '';
+    }
+    const ids = { all: 'sigvCntAll', live: 'sigvCntLive', tp1: 'sigvCntTp1', closed: 'sigvCntClosed' };
+    const c = (signalsTodayCache && signalsTodayCache.counts) || {};
+    Object.keys(ids).forEach(k => {
+      const cEl = document.getElementById(ids[k]);
+      if (!cEl) return;
+      const api = _sigvNum(c[k]);
+      cEl.textContent = (n && k === signalsFilters.status) ? `${n.shown} of ${n.total}`
+                      : api == null ? '—' : String(api);
+    });
+  }
+
+  // Scroll to + briefly highlight the row of fire `key` (a _sigvKey / signal_id). In grouped
+  // view a folded fire's group is opened first; a fire hidden by filters says so.
+  function _sigvGoto(key) {
+    const wrap = document.getElementById('sigvTableWrap');
+    if (!wrap || key == null) return;
+    const find = () => Array.from(wrap.querySelectorAll('.sigv-row[data-key]')).find(b => b.dataset.key === String(key));
+    let el = find();
+    if (!el && signalsGroupByTicker && signalsTodayCache) {
+      const t = (signalsTodayCache.signals || []).find(x => _sigvKey(x) === String(key));
+      if (t && t.ticker && !signalsExpanded.has(t.ticker)) {
+        signalsExpanded.add(t.ticker);
+        _renderSignalsTable(signalsTodayCache);
+        el = find();
+      }
+    }
+    if (!el) {
+      const note = document.getElementById('sigvNotice');
+      if (note) {
+        note.hidden = false;
+        note.innerHTML = '<span>That fire is hidden by the current filters</span> · ' +
+          '<button type="button" class="sigv-reset" data-reset-filters>Reset filters</button>';
+      }
+      return;
+    }
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    el.classList.remove('sigv-flash');
+    void el.offsetWidth;          // restart the animation on a repeat jump
+    el.classList.add('sigv-flash');
+    el.focus({ preventScroll: true });
+  }
+
   function _renderSignalsTable(env) {
     const wrap = document.getElementById('sigvTableWrap');
     if (!wrap) return;
     const all = env.signals || [];
     if (!all.length) {
       wrap.innerHTML = '<div class="dash-placeholder">No signals have fired today</div>';
+      _sigvRenderNotice(0, 0);
       return;
     }
     // Fire number per ticker across the whole day (filters don't renumber).
@@ -11964,6 +12293,8 @@
 
     _sigvRenderSetupChips(env);
     const filtered = _sigvFiltered(env);
+    // Honest filters: rows the status chip selects vs rows left after tier / side / min $ / setup.
+    _sigvRenderNotice(_sigvStatusRows(env).length, filtered.length);
     const rows = SR_
       ? SR_.sortRows(filtered, signalsFilters.sort, {
           fresh: r => SR_.freshness(r.direction, r.fire_px, _srLivePx(r.ticker), _srAtr(r.ticker)),
@@ -11974,13 +12305,18 @@
       wrap.innerHTML = '<div class="dash-placeholder">No signals match these filters</div>';
       return;
     }
-    // Group by ticker; groups ordered by their newest fire.
-    const groups = [];
-    const gIdx = {};
-    rows.forEach(r => {
-      if (gIdx[r.ticker] == null) { gIdx[r.ticker] = groups.length; groups.push([]); }
-      groups[gIdx[r.ticker]].push(r);
-    });
+    // Clock of a linked fire, for "re-fired 10:51".
+    const clockOf = id => {
+      const t = all.find(x => x.signal_id != null && String(x.signal_id) === id);
+      return t && t.fire_time ? _fmtClockET(t.fire_time) : '';
+    };
+    const badgeHtml = r => {
+      const b = SR_ ? SR_.fireBadge(r, clockOf) : null;
+      if (!b) return '';
+      const tip = b.kind === 'refire' ? 'Re-fire — click to jump to the earlier fire' : 'This ticker fired again later — click to jump to it';
+      // A span, not a link/button: the row itself is a <button>. Delegated click → _sigvGoto.
+      return `<span class="sigv-firebadge sigv-fb-${b.kind}" data-goto="${_esc(b.target)}" title="${_esc(tip)}">${_esc(b.text)}</span>`;
+    };
 
     const univMap = _sigvUniverseMap();
     const rowHtml = (r, opts) => {
@@ -11994,15 +12330,18 @@
       // Ticker cell = fixed sub-columns (side | ticker + star + 10m dot | 6-cloud squares | ×N),
       // with the sector label and NEWS / EARNINGS badges on a reserved second line under the ticker.
       const tickerCell = opts.child
-        ? `<span class="sigv-refire">↳ fire ${fireNo[key] || '?'}</span>`
+        ? `<span class="sigv-refire">↳ ${_esc(SR_ ? SR_.ordinal(r.fire_seq || fireNo[key] || 0) : (r.fire_seq || fireNo[key] || '?'))} fire</span>`
         : `<span class="sigv-dir ${isPut ? 'put' : 'call'}">${isPut ? '▼ P' : '▲ C'}</span>` +
           '<span class="sigv-tk-name">' +
           `<span class="sigv-tk">${_esc(r.ticker || '?')}</span>` +
           (r.prime_star ? '<span class="sig-star" title="PRIME star">★</span>' : '') +
           _sigvCloudGlyph(r.ticker, univMap) + '</span>' +
           `<span class="sigv-tk-sq">${_csPh(r.ticker)}</span>` +
-          `<span class="sigv-tk-n">${opts.n > 1 ? `<span class="sigv-multi">×${opts.n} ${opts.open ? '▾' : '▸'}</span>` : ''}</span>` +
-          `<span class="sigv-tk-ctx">${_srCtxPh(r.ticker)}</span>`;
+          `<span class="sigv-tk-n">${opts.n > 1
+            ? `<span class="sigv-multi" title="${opts.n} fires today — click to ${opts.open ? 'fold' : 'show'} the earlier ones">${opts.n} fires ${opts.open ? '▾' : '▸'}</span>`
+            : ''}</span>` +
+          // Flat view: the re-fire badge leads the second line (sector / news follow, ellipsised).
+          `<span class="sigv-tk-ctx">${opts.flat ? badgeHtml(r) : ''}${_srCtxPh(r.ticker)}</span>`;
       const expandAttr = opts.n > 1 ? ` aria-expanded="${opts.open ? 'true' : 'false'}"` : '';
       return `<button type="button" class="${cls}" data-key="${_esc(key)}" data-ticker="${_esc(r.ticker || '')}"` +
              ` data-head="${opts.child ? 0 : 1}" data-n="${opts.n || 1}" aria-pressed="${sel ? 'true' : 'false'}"${expandAttr}>` +
@@ -12034,12 +12373,20 @@
           .map(([h, col, tip]) => `<span class="sigv-c sigv-c-${col}${SIGV_HEAD_R.has(col) ? ' sigv-r' : ''}"` +
             `${tip ? ` title="${_esc(tip)}"` : ''}>${_esc(h)}</span>`).join('') +
       '</div>';
-    const body = groups.map(g => {
-      const open = signalsExpanded.has(g[0].ticker);
-      let h = rowHtml(g[0], { n: g.length, open });
-      if (open) g.slice(1).forEach(r => { h += rowHtml(r, { child: true }); });
-      return h;
-    }).join('');
+    let body;
+    if (signalsGroupByTicker && SR_) {
+      // One row per ticker: the head is the group's LATEST fire (its time + status), groups
+      // in the order of their first row (sort=time → newest fire first, as before).
+      body = SR_.groupByTicker(rows).map(g => {
+        const open = signalsExpanded.has(g.ticker);
+        let h = rowHtml(g.head, { n: g.rows.length, open });
+        if (open) g.rest.forEach(r => { h += rowHtml(r, { child: true }); });
+        return h;
+      }).join('');
+    } else {
+      // Flat (default): every fire is its own row in its own time slot.
+      body = rows.map(r => rowHtml(r, { n: 1, flat: true })).join('');
+    }
 
     // Full rebuild — keep scroll position and keyboard focus across the 60 s poll.
     const st = wrap.scrollTop, sl = wrap.scrollLeft;
@@ -12088,10 +12435,22 @@
     const tp1Ts = _sigvNum(r.tp1_hit_ts);
     if (tp1Ts) life.push(`TP1 hit ${_esc(_fmtClockET(tp1Ts))} ET`);
     else if (r.status === 'TP1' || r.status === 'TP2') life.push('TP1 hit');
-    if (r.closed) {
-      const lbl = SIGV_STATUS_LBL[r.status] || r.status || 'closed';
-      const why = r.exit_reason && r.exit_reason !== r.status ? ` · ${_esc(r.exit_reason)}` : '';
-      life.push(`Closed — ${_esc(lbl)}${why}`);
+    // The signal's own outcome only (exit_label); a member's position exit never shows here.
+    if (r.closed) life.push(`Closed — ${_esc(_sigvStatusLbl(r))}`);
+    const all = signalsTodayCache.signals || [];
+    const byId = id => all.find(x => x.signal_id != null && String(x.signal_id) === String(id));
+    const linkTo = (id, txt) => {
+      const t = byId(id);
+      return t ? `<button type="button" class="sigv-goto-link" data-goto="${_esc(_sigvKey(t))}">` +
+        `${_esc(txt)} ${t.fire_time ? _esc(_fmtClockET(t.fire_time)) : ''}</button>` : '';
+    };
+    if (r.fire_seq > 1 && r.prev_signal_id != null) {
+      const l = linkTo(r.prev_signal_id, 'Earlier fire');
+      if (l) life.push(`${_esc(SR_ ? SR_.ordinal(r.fire_seq) : r.fire_seq)} fire today · ${l}`);
+    }
+    if (r.next_signal_id != null) {
+      const l = linkTo(r.next_signal_id, 'Re-fired');
+      if (l) life.push(l);
     }
 
     const expiry = r.expiry ? ` · exp ${_esc(r.expiry)}` : '';
@@ -12715,14 +13074,39 @@
     }
   }
 
-  function _csWanted() {
-    const set = new Set([SR_ ? SR_.C.TAPE_TICKER : 'SPY']);
+  // Tickers whose list row / card carries a 6-cloud strip.
+  function _csListTickers() {
+    const set = new Set();
     (watchlistDataCache || []).forEach(r => r && r.ticker && set.add(r.ticker));
     (cockpitSigsCache || []).forEach(s => s && s.ticker && set.add(s.ticker));
     if (signalsTodayCache && Array.isArray(signalsTodayCache.signals)) {
       signalsTodayCache.signals.forEach(r => r && r.ticker && set.add(r.ticker));
     }
+    return set;
+  }
+  function _csWanted() {
+    const set = new Set([SR_ ? SR_.C.TAPE_TICKER : 'SPY', ..._csListTickers()]);
+    if (focusedTicker) set.add(focusedTicker);      // the focused ticker's strip (header / ATR fallback)
     return [...set].filter(t => /^[A-Z][A-Z0-9.]{0,9}$/.test(t));
+  }
+  // Focused ticker with no list row / card (off-universe search): its strip goes beside the
+  // price in the focus header, so it reads the same as an on-universe row.
+  function _priceStripCs(ticker, tickerEl) {
+    if (!tickerEl) return;
+    let el = document.getElementById('priceStripCs');
+    const show = !!ticker && !_csListTickers().has(ticker);
+    if (!show) { if (el) el.remove(); return; }
+    if (!el) {
+      el = document.createElement('span');
+      el.id = 'priceStripCs';
+      el.className = 'price-strip-cs';
+      tickerEl.insertAdjacentElement('afterend', el);
+    }
+    if (el.dataset.t === ticker) return;            // already holds this ticker's strip
+    el.dataset.t = ticker;
+    el.innerHTML = _csPh(ticker);
+    _paintReadability(el);
+    _csLoadSoon();
   }
   function _csLoadSoon() {
     if (csSoonTimer) return;
